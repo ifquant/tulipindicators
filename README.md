@@ -21,6 +21,24 @@ The release docs live on the project site:
 
 ## Rust API
 
+The Rust implementation is a normal Cargo library. Rust users do not need to
+compile or link the C sources.
+
+```toml
+[dependencies]
+tulipindicators = { path = "../tulipindicators" }
+```
+
+```rust
+use tulipindicators::{Indicator, Rsi};
+
+let closes = [100.0, 101.0, 102.0, 101.5, 103.0, 104.0, 103.5, 105.0];
+let values = Rsi.run_single(&[&closes], &[3.0])?;
+
+assert!(!values.is_empty());
+# Ok::<(), tulipindicators::IndicatorError>(())
+```
+
 The Rust crate exposes three layers:
 
 - batch APIs: `run(...)`, `run_single(...)`, `run_in_place(...)`
