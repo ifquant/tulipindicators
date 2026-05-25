@@ -44,14 +44,22 @@ The Rust crate exposes three layers:
 - batch APIs: `run(...)`, `run_single(...)`, `run_in_place(...)`
 - stream APIs: `IndicatorStream` for incremental feeds without history
 - state APIs: `IndicatorState` and `DynamicIndicatorState` for bounded history
+- frame APIs: `run_aligned(...)` and `DynamicIndicatorFrameState` for
+  input-row-aligned outputs with warmup validity masks
 
 Use the batch layer for offline analysis and benchmarks. Use the stream or
 state layers when you want one sample or one row at a time.
+
+Use the frame layer when a consumer needs vectors aligned to the original input
+rows. This is the preferred boundary for alpha2 chart/stat/strategy pipelines:
+Tulip kernels still run on slices, while consumers receive columns with one
+value slot per input row plus a `valid` mask for warmup rows.
 
 For full guides, see:
 
 - [`tutorials/indicator-api.md`](tutorials/indicator-api.md)
 - [`tutorials/state-api.md`](tutorials/state-api.md)
+- [`tutorials/indicator-frame-api.md`](tutorials/indicator-frame-api.md)
 - [`tutorials/indicator-reference.md`](tutorials/indicator-reference.md)
 
 Examples:
@@ -59,6 +67,7 @@ Examples:
 - [`examples/batch_rsi.rs`](examples/batch_rsi.rs)
 - [`examples/in_place_macd.rs`](examples/in_place_macd.rs)
 - [`examples/dynamic_state.rs`](examples/dynamic_state.rs)
+- [`examples/ndarray_indicator_frame.rs`](examples/ndarray_indicator_frame.rs)
 
 ### Typed state
 
@@ -90,6 +99,28 @@ let closes = [100.0, 101.0, 102.0, 101.5, 103.0, 104.0, 103.5, 105.0];
 let values = Rsi.run_single(&[&closes], &[3.0])?;
 
 assert!(!values.is_empty());
+```
+
+### Row-aligned frames
+
+```rust
+use tulipindicators::{run_aligned_by_name, Real};
+
+let closes: Vec<Real> = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+let frame = run_aligned_by_name("sma", &[&closes], &[3.0])?;
+let sma = frame.column("sma").expect("sma output column");
+
+assert_eq!(sma.valid, vec![false, false, true, true, true]);
+assert_eq!(sma.values, vec![0.0, 0.0, 2.0, 3.0, 4.0]);
+# Ok::<(), tulipindicators::IndicatorError>(())
+```
+
+Enable the optional `ndarray` feature when callers already hold
+`ndarray::ArrayView1<Real>`:
+
+```toml
+[dependencies]
+tulipindicators = { path = "../tulipindicators", features = ["ndarray"] }
 ```
 
 ### Dynamic state

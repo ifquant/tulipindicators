@@ -8,6 +8,13 @@ description = "Rust-style technical indicator core for incremental migration fro
 [lib]
 path = "rust/src/lib.rs"
 
+[features]
+default = []
+ndarray = ["dep:ndarray"]
+
+[dependencies]
+ndarray = { version = "0.16", optional = true }
+
 [[bin]]
 name = "indicator-bench"
 path = "rust/src/bin/indicator-bench.rs"
@@ -55,3 +62,21 @@ path = "rust/tests/run_single_style.rs"
 [[test]]
 name = "documentation_style"
 path = "rust/tests/documentation_style.rs"
+
+[[test]]
+name = "indicator_frame"
+path = "rust/tests/indicator_frame.rs"
+
+[[test]]
+name = "frame_state"
+path = "rust/tests/frame_state.rs"
+
+[[test]]
+name = "ndarray_api"
+path = "rust/tests/ndarray_api.rs"
+required-features = ["ndarray"]
+
+[[example]]
+name = "ndarray-indicator-frame"
+path = "examples/ndarray_indicator_frame.rs"
+required-features = ["ndarray"]

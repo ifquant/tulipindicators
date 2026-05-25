@@ -5,6 +5,7 @@
 //! - batch indicators through [`Indicator`]
 //! - stream indicators through [`IndicatorStream`]
 //! - bounded incremental state through [`IndicatorState`] and [`DynamicIndicatorState`]
+//! - row-aligned frames through [`IndicatorFrame`] and [`DynamicIndicatorFrameState`]
 //!
 //! Batch calls are the release-facing default for offline analysis and benchmarks.
 //! Use [`Indicator::run`] for owned output, [`Indicator::run_single`] for single-output
@@ -14,6 +15,10 @@
 //! history is bounded, and [`IndicatorState::history_capacity`] must be greater than
 //! zero. If you do not need indexed history, prefer [`IndicatorStream`] over extra
 //! state.
+//!
+//! Frame APIs are for consumers that need vectors aligned to the original input
+//! rows, such as chart panels, statistical matrices, and strategy windows. Warmup
+//! rows stay present and are marked with a validity mask instead of being dropped.
 //!
 //! For deeper guides and registry details, see `tutorials/indicator-api.md`,
 //! `tutorials/state-api.md`, `tutorials/indicator-reference.md`, and the focused
@@ -27,6 +32,20 @@
 //! let closes: Vec<Real> = vec![100.0, 101.0, 102.0, 101.5, 103.0];
 //! let values = Rsi.run_single(&[&closes], &[3.0])?;
 //! assert!(!values.is_empty());
+//! # Ok::<(), tulipindicators::IndicatorError>(())
+//! ```
+//!
+//! # Row-aligned frame example
+//!
+//! ```
+//! use tulipindicators::{run_aligned_by_name, Real};
+//!
+//! let closes: Vec<Real> = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+//! let frame = run_aligned_by_name("sma", &[&closes], &[3.0])?;
+//! let sma = frame.column("sma").expect("sma output column");
+//!
+//! assert_eq!(sma.valid, vec![false, false, true, true, true]);
+//! assert_eq!(sma.values, vec![0.0, 0.0, 2.0, 3.0, 4.0]);
 //! # Ok::<(), tulipindicators::IndicatorError>(())
 //! ```
 //!
@@ -77,7 +96,11 @@
 pub mod benchmark;
 pub mod candles;
 pub mod core;
+pub mod frame;
+pub mod frame_state;
 pub mod indicators;
+#[cfg(feature = "ndarray")]
+pub mod ndarray_api;
 pub mod registry;
 pub mod state;
 
@@ -94,10 +117,14 @@ pub use crate::candles::{
 pub use crate::core::error::IndicatorError;
 pub use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
 pub use crate::core::types::{IndicatorCategory, Real};
+pub use crate::frame::{run_aligned, run_aligned_by_name, IndicatorColumn, IndicatorFrame};
+pub use crate::frame_state::{DynamicIndicatorFrameState, IndicatorUpdate};
 pub use crate::indicators::indicator::{
     Adx, AdxState, Adxr, AdxrState, Atr, AtrState, Di, DiState, Dm, DmState, Dx, DxState, Macd,
     MacdState, Natr, NatrState, Ppo, PpoState, Rsi, RsiState, Stoch, StochState,
 };
 pub use crate::indicators::overlay::{Ema, EmaState, Sma, SmaState, Wilders, WildersState};
+#[cfg(feature = "ndarray")]
+pub use crate::ndarray_api::{run_aligned_ndarray, run_aligned_ndarray_by_name};
 pub use crate::registry::{all, find, ATR, BBANDS, DEMA, EMA, MACD, RSI, SMA, STOCH, TEMA, TRIX};
 pub use crate::state::{DynamicIndicatorState, IndicatorState, IndicatorStateFactory};
