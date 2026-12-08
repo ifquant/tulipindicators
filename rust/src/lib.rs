@@ -11,7 +11,11 @@
 //!   `commit_bar`, zero-drift forming-bar `preview_bar`, and single-pass `seed_ohlcv`.
 //! - **Low-level Trait & Stream** ([`Indicator`], [`IndicatorStream`], [`IndicatorState`]):
 //!   short-output kernels (`run`, `run_single`, `run_in_place`) and incremental state.
-//! - **Candlestick Patterns** ([`candles`]): 26 classical candlestick pattern detectors.
+//! - **Shared Low-Level Kernels** ([`kernels`]): zero-allocation `Send + Clone`
+//!   primitives (`EmaKernel`, `CnSmaKernel`, `WildersKernel`, `RollingMinMaxKernel`,
+//!   `RollingStdDevKernel`, `EwmaVolKernel`) reused by `alpha2` CTA/live rules and `tradeblazer`.
+//! - **Candlestick Patterns** ([`candles`]): 26 classical candlestick pattern detectors
+//!   including [`run_candles_ohlcv`].
 //!
 //! # Batch OHLCV example
 //!
@@ -60,6 +64,7 @@ pub mod candles;
 pub mod catalog;
 pub mod core;
 pub mod indicators;
+pub mod kernels;
 pub mod realtime;
 pub mod registry;
 pub mod state;
@@ -71,7 +76,7 @@ pub use crate::batch::{
 };
 pub use crate::candles::{
     all_candles, candle_count, find_candle, get_candle_info, run_candle_named, run_candle_pattern,
-    run_candles, CandleConfig, CandleHit, CandleInfo, CandleResult, CandleSet,
+    run_candles, run_candles_ohlcv, CandleConfig, CandleHit, CandleInfo, CandleResult, CandleSet,
     TC_ABANDONED_BABY_BEAR, TC_ABANDONED_BABY_BULL, TC_ALL, TC_BIG_BLACK_CANDLE,
     TC_BIG_WHITE_CANDLE, TC_BLACK_MARUBOZU, TC_DOJI, TC_DRAGONFLY_DOJI, TC_ENGULFING_BEAR,
     TC_ENGULFING_BULL, TC_EVENING_DOJI_STAR, TC_EVENING_STAR, TC_FOUR_PRICE_DOJI,
@@ -92,6 +97,10 @@ pub use crate::indicators::indicator::{
 };
 pub use crate::indicators::overlay::{
     Bbi, Ema, EmaState, Ene, Sma, SmaState, Tower, Wilders, WildersState,
+};
+pub use crate::kernels::{
+    slice_stddev, CnSmaKernel, EmaKernel, EwmaVolKernel, RollingMinMaxKernel, RollingStdDevKernel,
+    WildersKernel,
 };
 pub use crate::realtime::{ChainedRealtime, RealtimeEngine};
 pub use crate::registry::{

@@ -1,7 +1,7 @@
 //! Candlestick pattern helpers and registry data.
 
 use crate::core::error::IndicatorError;
-use crate::core::types::Real;
+use crate::core::types::{OhlcvView, Real};
 
 /// Bitset type used to combine candlestick pattern matches.
 pub type CandleSet = u64;
@@ -314,6 +314,19 @@ pub fn get_candle_info(pattern: CandleSet) -> Option<&'static CandleInfo> {
         .binary_search_by_key(&lowest_bit, |info| info.pattern)
         .ok()
         .map(|index| &CANDLES[index])
+}
+
+/// Run candlestick pattern checks directly over a typed [`OhlcvView`].
+pub fn run_candles_ohlcv(
+    ohlcv: &OhlcvView<'_>,
+    patterns: CandleSet,
+    config: &CandleConfig,
+) -> Result<CandleResult, IndicatorError> {
+    run_candles(
+        patterns,
+        &[ohlcv.open, ohlcv.high, ohlcv.low, ohlcv.close],
+        config,
+    )
 }
 
 /// Run all supported candlestick pattern checks over the provided OHLC data.

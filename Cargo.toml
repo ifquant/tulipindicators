@@ -72,5 +72,9 @@ name = "realtime_api"
 path = "rust/tests/realtime_api.rs"
 
 [[test]]
+name = "kernels_api"
+path = "rust/tests/kernels_api.rs"
+
+[[test]]
 name = "china_futures_indicators"
 path = "rust/tests/china_futures_indicators.rs"
