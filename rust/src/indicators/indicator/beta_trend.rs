@@ -3,7 +3,9 @@
 //! These indicators preserve TA-Lib naming and output shapes while following the crate's shared
 //! option parsing and buffer validation rules.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{expect_option_count, parse_usize_option, single_input};
 use crate::indicators::shared::{EmaState, WmaState};
@@ -80,6 +82,16 @@ impl Indicator for Copp {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = CoppStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -101,6 +113,16 @@ impl Indicator for Kst {
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = KstStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = KstStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -125,6 +147,16 @@ impl Indicator for Pfe {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = PfeStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -147,6 +179,16 @@ impl Indicator for Rmi {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = RmiStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -159,6 +201,7 @@ struct CoppStream {
     progress: usize,
     short_period: usize,
     long_period: usize,
+    wma_period: usize,
     prices: VecDeque<Real>,
     wma: WmaState,
 }
@@ -170,6 +213,7 @@ impl CoppStream {
             progress: 0,
             short_period,
             long_period,
+            wma_period,
             prices: VecDeque::with_capacity(long_period + 1),
             wma: WmaState::new(wma_period),
         })
@@ -187,8 +231,29 @@ impl IndicatorStream for CoppStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(COPP_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(COPP_METADATA.name, inputs)?;
+        validate_output_slices(&COPP_METADATA, outputs, 1)?;
+        let lookback = self.long_period + self.wma_period - 1;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&COPP_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for &sample in input {
             self.prices.push_back(sample);
             if self.prices.len() > self.long_period + 1 {
@@ -201,14 +266,15 @@ impl IndicatorStream for CoppStream {
                 let long_base = self.prices[0];
                 let rocs = ((current / short_base - 1.0) + (current / long_base - 1.0)) * 50.0;
                 if let Some(value) = self.wma.feed(rocs) {
-                    output.push(value);
+                    out[written] = value;
+                    written += 1;
                 }
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 
@@ -249,8 +315,34 @@ impl IndicatorStream for KstStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(KST_METADATA.name, inputs)?;
-        let mut kst = Vec::new();
-        let mut signal = Vec::new();
+        let mut kst = vec![0.0; input.len()];
+        let mut signal = vec![0.0; input.len()];
+        let written =
+            self.feed_in_place(inputs, &mut [kst.as_mut_slice(), signal.as_mut_slice()])?;
+        kst.truncate(written);
+        signal.truncate(written);
+        Ok(vec![kst, signal])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(KST_METADATA.name, inputs)?;
+        validate_output_slices(&KST_METADATA, outputs, 2)?;
+        let lookback = self.periods[3];
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&KST_METADATA, outputs[0].len(), expected, 0)?;
+        ensure_output_len(&KST_METADATA, outputs[1].len(), expected, 1)?;
+        let (first, second) = outputs.split_at_mut(1);
+        let kst = &mut first[0];
+        let signal = &mut second[0];
+        let mut written = 0usize;
 
         for &sample in input {
             self.prices.push_back(sample);
@@ -286,14 +378,15 @@ impl IndicatorStream for KstStream {
                     }
                 };
 
-                kst.push(value);
-                signal.push(signal_value);
+                kst[written] = value;
+                signal[written] = signal_value;
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![kst, signal])
+        Ok(written)
     }
 }
 
@@ -333,8 +426,29 @@ impl IndicatorStream for PfeStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(PFE_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(PFE_METADATA.name, inputs)?;
+        validate_output_slices(&PFE_METADATA, outputs, 1)?;
+        let lookback = self.period;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&PFE_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for &sample in input {
             if let Some(&previous) = self.prices.back() {
                 let segment = ((sample - previous).powi(2) + 1.0).sqrt();
@@ -357,13 +471,14 @@ impl IndicatorStream for PfeStream {
                 let ratio = numerator / self.segment_sum;
                 let value = self.ema.feed(ratio);
                 self.initialized = true;
-                output.push(value);
+                out[written] = value;
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 
@@ -401,8 +516,29 @@ impl IndicatorStream for RmiStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(RMI_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(RMI_METADATA.name, inputs)?;
+        validate_output_slices(&RMI_METADATA, outputs, 1)?;
+        let lookback = self.lookback_period;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&RMI_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for &sample in input {
             self.prices.push_back(sample);
             if self.prices.len() > self.lookback_period + 1 {
@@ -427,13 +563,14 @@ impl IndicatorStream for RmiStream {
 
                 let gains_ema = self.gains_ema.expect("gains ema should exist");
                 let losses_ema = self.losses_ema.expect("losses ema should exist");
-                output.push(gains_ema / (gains_ema + losses_ema) * 100.0);
+                out[written] = gains_ema / (gains_ema + losses_ema) * 100.0;
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 

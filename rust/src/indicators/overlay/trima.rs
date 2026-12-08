@@ -3,7 +3,9 @@
 //! The implementation follows Tulip's period-dependent window shape so odd and even periods produce
 //! the expected centered smoothing behavior.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{expect_option_count, parse_usize_option, single_input};
 use crate::indicators::shared::RingSum;
@@ -58,6 +60,45 @@ impl Indicator for Trima {
         }
 
         Ok(vec![output])
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(METADATA.name, inputs)?;
+        let period = parse_period(options)?;
+        let output_len = input.len().saturating_sub(period - 1);
+        validate_output_slices(&METADATA, outputs, 1)?;
+        ensure_output_len(&METADATA, outputs[0].len(), output_len, 0)?;
+
+        if output_len == 0 {
+            return Ok(0);
+        }
+
+        let (first_period, second_period) = trima_periods(period);
+        let mut first_sum = RingSum::new(first_period);
+        let mut second_sum = RingSum::new(second_period);
+        let first_scale = 1.0 / first_period as Real;
+        let second_scale = 1.0 / second_period as Real;
+        let out = &mut outputs[0][..output_len];
+        let mut out_index = 0usize;
+
+        for &sample in input {
+            first_sum.push(sample);
+            if first_sum.is_full() {
+                let sma1 = first_sum.sum * first_scale;
+                second_sum.push(sma1);
+                if second_sum.is_full() {
+                    out[out_index] = second_sum.sum * second_scale;
+                    out_index += 1;
+                }
+            }
+        }
+
+        Ok(out_index)
     }
 
     fn create_stream(

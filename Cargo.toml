@@ -10,10 +10,10 @@ path = "rust/src/lib.rs"
 
 [features]
 default = []
-ndarray = ["dep:ndarray"]
+serde = ["dep:serde"]
 
 [dependencies]
-ndarray = { version = "0.16", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 
 [[bin]]
 name = "indicator-bench"
@@ -64,19 +64,9 @@ name = "documentation_style"
 path = "rust/tests/documentation_style.rs"
 
 [[test]]
-name = "indicator_frame"
-path = "rust/tests/indicator_frame.rs"
+name = "batch_api"
+path = "rust/tests/batch_api.rs"
 
 [[test]]
-name = "frame_state"
-path = "rust/tests/frame_state.rs"
-
-[[test]]
-name = "ndarray_api"
-path = "rust/tests/ndarray_api.rs"
-required-features = ["ndarray"]
-
-[[example]]
-name = "ndarray-indicator-frame"
-path = "examples/ndarray_indicator_frame.rs"
-required-features = ["ndarray"]
+name = "china_futures_indicators"
+path = "rust/tests/china_futures_indicators.rs"

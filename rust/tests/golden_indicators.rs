@@ -38,8 +38,7 @@ fn batch_outputs_match_existing_golden_data() {
 #[test]
 fn stream_outputs_match_batch_outputs_for_chunked_runs() {
     for indicator in all() {
-        let Ok(Some(_)) = indicator.create_stream(&default_options(indicator.metadata().name))
-        else {
+        let Ok(Some(_)) = indicator.create_stream(&indicator.metadata().default_options()) else {
             continue;
         };
 
@@ -126,39 +125,6 @@ fn mama_smoke_on_synthetic_series() {
         .expect("mama stream should process synthetic input");
     assert_eq!(stream.progress(), input.len());
     assert_eq!(batch, stream_outputs);
-}
-
-fn default_options(indicator: &str) -> Vec<Real> {
-    match indicator {
-        "bbands" => vec![5.0, 2.0],
-        "bbi" => vec![3.0, 6.0, 12.0, 24.0],
-        "bias" => vec![6.0],
-        "ene" => vec![10.0, 11.0, 9.0],
-        "kdj" => vec![9.0, 3.0, 3.0],
-        "kst" => vec![10.0, 15.0, 20.0, 30.0, 10.0, 10.0, 10.0, 15.0],
-        "macd" => vec![12.0, 26.0, 9.0],
-        "macdext" => vec![12.0, 1.0, 26.0, 1.0, 9.0, 1.0],
-        "mama" => vec![0.5, 0.05],
-        "psar" => vec![0.02, 0.2],
-        "sarext" => vec![0.0, 0.0, 0.02, 0.02, 0.2, 0.02, 0.02, 0.2],
-        "tower" => vec![3.0],
-        "ultosc" => vec![5.0, 7.0, 10.0],
-        "vidya" => vec![2.0, 5.0, 0.2],
-        _ => {
-            let option_count = find(indicator)
-                .expect("indicator should exist when choosing default stream options")
-                .metadata()
-                .option_names
-                .len();
-            match option_count {
-                0 => vec![],
-                1 => vec![5.0],
-                2 => vec![5.0, 10.0],
-                3 => vec![5.0, 10.0, 3.0],
-                _ => panic!("missing default options for {indicator}"),
-            }
-        }
-    }
 }
 
 fn assert_series_close(path: &str, indicator: &str, expected: &[Real], actual: &[Real]) {

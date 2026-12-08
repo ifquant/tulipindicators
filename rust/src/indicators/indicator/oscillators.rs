@@ -336,6 +336,16 @@ impl Indicator for Msw {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = MswStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -963,10 +973,40 @@ impl IndicatorStream for MswStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(MSW_METADATA.name, inputs)?;
-        let mut sine = Vec::with_capacity(input.len());
-        let mut lead = Vec::with_capacity(input.len());
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(self.period)
+            .saturating_sub(self.progress.saturating_sub(self.period));
+        let mut sine = vec![0.0; expected];
+        let mut lead = vec![0.0; expected];
+        let written =
+            self.feed_in_place(inputs, &mut [sine.as_mut_slice(), lead.as_mut_slice()])?;
+        sine.truncate(written);
+        lead.truncate(written);
+        Ok(vec![sine, lead])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(MSW_METADATA.name, inputs)?;
+        validate_output_slices(&MSW_METADATA, outputs, 2)?;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(self.period)
+            .saturating_sub(self.progress.saturating_sub(self.period));
+        ensure_output_len(&MSW_METADATA, outputs[0].len(), expected, 0)?;
+        ensure_output_len(&MSW_METADATA, outputs[1].len(), expected, 1)?;
+        let (first, second) = outputs.split_at_mut(1);
+        let sine = &mut first[0];
+        let lead = &mut second[0];
         let pi = LEGACY_PI;
         let tpi = 2.0 * pi;
+        let mut written = 0usize;
 
         for &sample in input {
             self.values.push_back(sample);
@@ -999,14 +1039,15 @@ impl IndicatorStream for MswStream {
                     phase -= tpi;
                 }
 
-                sine.push(phase.sin());
-                lead.push((phase + pi / 4.0).sin());
+                sine[written] = phase.sin();
+                lead[written] = (phase + pi / 4.0).sin();
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![sine, lead])
+        Ok(written)
     }
 }
 

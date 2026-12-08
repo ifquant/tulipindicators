@@ -3,7 +3,9 @@
 //! Volume-oriented indicators usually combine price and volume inputs, so this file keeps their
 //! input validation and batch kernels grouped together.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{
     double_input, expect_option_count, parse_usize_option, quadruple_input,
@@ -47,6 +49,16 @@ impl Indicator for Cmf {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = CmfStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -60,13 +72,24 @@ impl Indicator for Fi {
         &FI_METADATA
     }
 
-    fn lookback(&self, _options: &[Real]) -> Result<usize, IndicatorError> {
+    fn lookback(&self, options: &[Real]) -> Result<usize, IndicatorError> {
+        let _ = parse_period(FI_METADATA.name, options)?;
         Ok(1)
     }
 
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = FiStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = FiStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -104,9 +127,31 @@ impl IndicatorStream for CmfStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
-        let (high, low, close, volume) = quadruple_input(CMF_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let (high, _, _, _) = quadruple_input(CMF_METADATA.name, inputs)?;
+        let mut output = vec![0.0; high.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (high, low, close, volume) = quadruple_input(CMF_METADATA.name, inputs)?;
+        validate_output_slices(&CMF_METADATA, outputs, 1)?;
+        let period = self.ad_sum.capacity();
+        let lookback = period - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&CMF_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for (((&high_value, &low_value), &close_value), &volume_value) in
             high.iter().zip(low).zip(close).zip(volume)
         {
@@ -120,13 +165,14 @@ impl IndicatorStream for CmfStream {
             self.volume_sum.push(volume_value);
 
             if self.ad_sum.is_full() {
-                output.push(self.ad_sum.sum / self.volume_sum.sum);
+                out[written] = self.ad_sum.sum / self.volume_sum.sum;
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 
@@ -157,20 +203,41 @@ impl IndicatorStream for FiStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
-        let (close, volume) = double_input(FI_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let (close, _) = double_input(FI_METADATA.name, inputs)?;
+        let mut output = vec![0.0; close.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (close, volume) = double_input(FI_METADATA.name, inputs)?;
+        validate_output_slices(&FI_METADATA, outputs, 1)?;
+        let expected = if self.progress == 0 {
+            close.len().saturating_sub(1)
+        } else {
+            close.len()
+        };
+        ensure_output_len(&FI_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for (&close_value, &volume_value) in close.iter().zip(volume) {
             if let Some(previous_close) = self.previous_close {
                 let force = volume_value * (close_value - previous_close);
-                output.push(self.ema.feed(force));
+                out[written] = self.ema.feed(force);
+                written += 1;
             }
 
             self.previous_close = Some(close_value);
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 

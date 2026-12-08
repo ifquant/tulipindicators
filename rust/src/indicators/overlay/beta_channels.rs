@@ -3,7 +3,9 @@
 //! Channel indicators usually produce multiple price envelopes, so this file keeps the shared
 //! validation and output-buffer sizing logic near the kernels.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{
     expect_option_count, parse_usize_option, quadruple_input, single_input, triple_input,
@@ -103,6 +105,16 @@ impl Indicator for Abands {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = AbandsStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -125,6 +137,16 @@ impl Indicator for Dc {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = DcStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -138,13 +160,24 @@ impl Indicator for Kc {
         &KC_METADATA
     }
 
-    fn lookback(&self, _options: &[Real]) -> Result<usize, IndicatorError> {
+    fn lookback(&self, options: &[Real]) -> Result<usize, IndicatorError> {
+        let _ = parse_period_multiplier(KC_METADATA.name, options)?;
         Ok(0)
     }
 
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = KcStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = KcStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -169,6 +202,16 @@ impl Indicator for Ce {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = CeStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -189,6 +232,16 @@ impl Indicator for Pbands {
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = PbandsStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = PbandsStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -236,9 +289,35 @@ impl IndicatorStream for CeStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (high, _, _) = triple_input(CE_METADATA.name, inputs)?;
+        let mut ce_high = vec![0.0; high.len()];
+        let mut ce_low = vec![0.0; high.len()];
+        let written =
+            self.feed_in_place(inputs, &mut [ce_high.as_mut_slice(), ce_low.as_mut_slice()])?;
+        ce_high.truncate(written);
+        ce_low.truncate(written);
+        Ok(vec![ce_high, ce_low])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
         let (high, low, close) = triple_input(CE_METADATA.name, inputs)?;
-        let mut ce_high = Vec::new();
-        let mut ce_low = Vec::new();
+        validate_output_slices(&CE_METADATA, outputs, 2)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&CE_METADATA, outputs[0].len(), expected, 0)?;
+        ensure_output_len(&CE_METADATA, outputs[1].len(), expected, 1)?;
+        let (first, second) = outputs.split_at_mut(1);
+        let ce_high = &mut first[0];
+        let ce_low = &mut second[0];
+        let mut written = 0usize;
 
         for ((&high_value, &low_value), &close_value) in high.iter().zip(low).zip(close) {
             self.high_queue.push(self.progress, high_value);
@@ -253,8 +332,9 @@ impl IndicatorStream for CeStream {
                     if self.period == 1 {
                         let atr = self.atr_sum;
                         self.atr = Some(atr);
-                        ce_high.push(self.high_queue.front_value() - self.coef * atr);
-                        ce_low.push(self.low_queue.front_value() + self.coef * atr);
+                        ce_high[written] = self.high_queue.front_value() - self.coef * atr;
+                        ce_low[written] = self.low_queue.front_value() + self.coef * atr;
+                        written += 1;
                     }
                 }
                 (_, Some(previous_close), None) => {
@@ -262,8 +342,9 @@ impl IndicatorStream for CeStream {
                     if self.progress + 1 == self.period {
                         let atr = self.atr_sum / self.period as Real;
                         self.atr = Some(atr);
-                        ce_high.push(self.high_queue.front_value() - self.coef * atr);
-                        ce_low.push(self.low_queue.front_value() + self.coef * atr);
+                        ce_high[written] = self.high_queue.front_value() - self.coef * atr;
+                        ce_low[written] = self.low_queue.front_value() + self.coef * atr;
+                        written += 1;
                     }
                 }
                 (_, Some(previous_close), Some(current_atr)) => {
@@ -271,8 +352,9 @@ impl IndicatorStream for CeStream {
                     let period = self.period as Real;
                     let atr = current_atr * (period - 1.0) / period + tr / period;
                     self.atr = Some(atr);
-                    ce_high.push(self.high_queue.front_value() - self.coef * atr);
-                    ce_low.push(self.low_queue.front_value() + self.coef * atr);
+                    ce_high[written] = self.high_queue.front_value() - self.coef * atr;
+                    ce_low[written] = self.low_queue.front_value() + self.coef * atr;
+                    written += 1;
                 }
                 _ => unreachable!("previous close should exist after the first sample"),
             }
@@ -281,7 +363,7 @@ impl IndicatorStream for CeStream {
             self.progress += 1;
         }
 
-        Ok(vec![ce_high, ce_low])
+        Ok(written)
     }
 }
 
@@ -297,6 +379,16 @@ impl Indicator for Pc {
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = PcStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = PcStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -319,6 +411,16 @@ impl Indicator for Vwap {
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = VwapStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = VwapStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -360,10 +462,46 @@ impl IndicatorStream for AbandsStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (high, _, _) = triple_input(ABANDS_METADATA.name, inputs)?;
+        let mut lower = vec![0.0; high.len()];
+        let mut upper = vec![0.0; high.len()];
+        let mut middle = vec![0.0; high.len()];
+        let written = self.feed_in_place(
+            inputs,
+            &mut [
+                lower.as_mut_slice(),
+                upper.as_mut_slice(),
+                middle.as_mut_slice(),
+            ],
+        )?;
+        lower.truncate(written);
+        upper.truncate(written);
+        middle.truncate(written);
+        Ok(vec![lower, upper, middle])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
         let (high, low, close) = triple_input(ABANDS_METADATA.name, inputs)?;
-        let mut lower = Vec::new();
-        let mut upper = Vec::new();
-        let mut middle = Vec::new();
+        validate_output_slices(&ABANDS_METADATA, outputs, 3)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&ABANDS_METADATA, outputs[0].len(), expected, 0)?;
+        ensure_output_len(&ABANDS_METADATA, outputs[1].len(), expected, 1)?;
+        ensure_output_len(&ABANDS_METADATA, outputs[2].len(), expected, 2)?;
+        let (s0, rest) = outputs.split_at_mut(1);
+        let (s1, s2) = rest.split_at_mut(1);
+        let lower = &mut s0[0];
+        let upper = &mut s1[0];
+        let middle = &mut s2[0];
+        let mut written = 0usize;
 
         for ((&high_value, &low_value), &close_value) in high.iter().zip(low).zip(close) {
             let mult = 4.0 * (high_value - low_value) / (high_value + low_value);
@@ -373,15 +511,16 @@ impl IndicatorStream for AbandsStream {
 
             if self.adjusted_highs.is_full() {
                 let period = self.period as Real;
-                lower.push(self.adjusted_lows.sum / period);
-                upper.push(self.adjusted_highs.sum / period);
-                middle.push(self.closes.sum / period);
+                lower[written] = self.adjusted_lows.sum / period;
+                upper[written] = self.adjusted_highs.sum / period;
+                middle[written] = self.closes.sum / period;
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![lower, upper, middle])
+        Ok(written)
     }
 }
 
@@ -414,8 +553,34 @@ impl IndicatorStream for DcStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(DC_METADATA.name, inputs)?;
-        let mut lower = Vec::new();
-        let mut upper = Vec::new();
+        let mut lower = vec![0.0; input.len()];
+        let mut upper = vec![0.0; input.len()];
+        let written =
+            self.feed_in_place(inputs, &mut [lower.as_mut_slice(), upper.as_mut_slice()])?;
+        lower.truncate(written);
+        upper.truncate(written);
+        Ok(vec![lower, upper])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(DC_METADATA.name, inputs)?;
+        validate_output_slices(&DC_METADATA, outputs, 2)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&DC_METADATA, outputs[0].len(), expected, 0)?;
+        ensure_output_len(&DC_METADATA, outputs[1].len(), expected, 1)?;
+        let (first, second) = outputs.split_at_mut(1);
+        let lower = &mut first[0];
+        let upper = &mut second[0];
+        let mut written = 0usize;
 
         for &sample in input {
             self.max_queue.push(self.progress, sample);
@@ -425,14 +590,15 @@ impl IndicatorStream for DcStream {
             self.min_queue.evict_before(min_index);
 
             if self.progress + 1 >= self.period {
-                lower.push(self.min_queue.front_value());
-                upper.push(self.max_queue.front_value());
+                lower[written] = self.min_queue.front_value();
+                upper[written] = self.max_queue.front_value();
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![lower, upper])
+        Ok(written)
     }
 }
 
@@ -467,10 +633,40 @@ impl IndicatorStream for KcStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (high, _, _) = triple_input(KC_METADATA.name, inputs)?;
+        let mut lower = vec![0.0; high.len()];
+        let mut middle = vec![0.0; high.len()];
+        let mut upper = vec![0.0; high.len()];
+        let written = self.feed_in_place(
+            inputs,
+            &mut [
+                lower.as_mut_slice(),
+                middle.as_mut_slice(),
+                upper.as_mut_slice(),
+            ],
+        )?;
+        lower.truncate(written);
+        middle.truncate(written);
+        upper.truncate(written);
+        Ok(vec![lower, middle, upper])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
         let (high, low, close) = triple_input(KC_METADATA.name, inputs)?;
-        let mut lower = Vec::with_capacity(close.len());
-        let mut middle = Vec::with_capacity(close.len());
-        let mut upper = Vec::with_capacity(close.len());
+        validate_output_slices(&KC_METADATA, outputs, 3)?;
+        ensure_output_len(&KC_METADATA, outputs[0].len(), close.len(), 0)?;
+        ensure_output_len(&KC_METADATA, outputs[1].len(), close.len(), 1)?;
+        ensure_output_len(&KC_METADATA, outputs[2].len(), close.len(), 2)?;
+        let (s0, rest) = outputs.split_at_mut(1);
+        let (s1, s2) = rest.split_at_mut(1);
+        let lower = &mut s0[0];
+        let middle = &mut s1[0];
+        let upper = &mut s2[0];
+        let mut written = 0usize;
 
         for ((&high_value, &low_value), &close_value) in high.iter().zip(low).zip(close) {
             let price_ema = self.price_ema.feed(close_value);
@@ -480,15 +676,16 @@ impl IndicatorStream for KcStream {
             };
             let tr_ema = self.tr_ema.feed(tr_value);
 
-            lower.push(price_ema - self.multiplier * tr_ema);
-            middle.push(price_ema);
-            upper.push(price_ema + self.multiplier * tr_ema);
+            lower[written] = price_ema - self.multiplier * tr_ema;
+            middle[written] = price_ema;
+            upper[written] = price_ema + self.multiplier * tr_ema;
+            written += 1;
 
             self.previous_close = Some(close_value);
             self.progress += 1;
         }
 
-        Ok(vec![lower, middle, upper])
+        Ok(written)
     }
 }
 
@@ -521,9 +718,35 @@ impl IndicatorStream for PbandsStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (high, _, _) = triple_input(PBANDS_METADATA.name, inputs)?;
+        let mut lower = vec![0.0; high.len()];
+        let mut upper = vec![0.0; high.len()];
+        let written =
+            self.feed_in_place(inputs, &mut [lower.as_mut_slice(), upper.as_mut_slice()])?;
+        lower.truncate(written);
+        upper.truncate(written);
+        Ok(vec![lower, upper])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
         let (high, low, close) = triple_input(PBANDS_METADATA.name, inputs)?;
-        let mut lower = Vec::new();
-        let mut upper = Vec::new();
+        validate_output_slices(&PBANDS_METADATA, outputs, 2)?;
+        let lookback = self.state.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&PBANDS_METADATA, outputs[0].len(), expected, 0)?;
+        ensure_output_len(&PBANDS_METADATA, outputs[1].len(), expected, 1)?;
+        let (first, second) = outputs.split_at_mut(1);
+        let lower = &mut first[0];
+        let upper = &mut second[0];
+        let mut written = 0usize;
 
         for ((&high_value, &low_value), &close_value) in high.iter().zip(low).zip(close) {
             if self.highs.len() == self.state.period {
@@ -551,14 +774,15 @@ impl IndicatorStream for PbandsStream {
                     }
                 }
 
-                lower.push(min_value);
-                upper.push(max_value);
+                lower[written] = min_value;
+                upper[written] = max_value;
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![lower, upper])
+        Ok(written)
     }
 }
 
@@ -590,9 +814,37 @@ impl IndicatorStream for PcStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (high, _) = crate::core::validation::double_input(PC_METADATA.name, inputs)?;
+        let mut low_output = vec![0.0; high.len()];
+        let mut high_output = vec![0.0; high.len()];
+        let written = self.feed_in_place(
+            inputs,
+            &mut [low_output.as_mut_slice(), high_output.as_mut_slice()],
+        )?;
+        low_output.truncate(written);
+        high_output.truncate(written);
+        Ok(vec![low_output, high_output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
         let (high, low) = crate::core::validation::double_input(PC_METADATA.name, inputs)?;
-        let mut low_output = Vec::new();
-        let mut high_output = Vec::new();
+        validate_output_slices(&PC_METADATA, outputs, 2)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&PC_METADATA, outputs[0].len(), expected, 0)?;
+        ensure_output_len(&PC_METADATA, outputs[1].len(), expected, 1)?;
+        let (first, second) = outputs.split_at_mut(1);
+        let low_output = &mut first[0];
+        let high_output = &mut second[0];
+        let mut written = 0usize;
 
         for (&high_value, &low_value) in high.iter().zip(low) {
             self.high_queue.push(self.progress, high_value);
@@ -602,14 +854,15 @@ impl IndicatorStream for PcStream {
             self.low_queue.evict_before(min_index);
 
             if self.progress + 1 >= self.period {
-                low_output.push(self.low_queue.front_value());
-                high_output.push(self.high_queue.front_value());
+                low_output[written] = self.low_queue.front_value();
+                high_output[written] = self.high_queue.front_value();
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![low_output, high_output])
+        Ok(written)
     }
 }
 
@@ -640,9 +893,30 @@ impl IndicatorStream for VwapStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
-        let (high, low, close, volume) = quadruple_input(VWAP_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let (high, _, _, _) = quadruple_input(VWAP_METADATA.name, inputs)?;
+        let mut output = vec![0.0; high.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (high, low, close, volume) = quadruple_input(VWAP_METADATA.name, inputs)?;
+        validate_output_slices(&VWAP_METADATA, outputs, 1)?;
+        let lookback = self.numerator.capacity() - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&VWAP_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for (((&high_value, &low_value), &close_value), &volume_value) in
             high.iter().zip(low).zip(close).zip(volume)
         {
@@ -651,13 +925,14 @@ impl IndicatorStream for VwapStream {
             self.denominator.push(volume_value);
 
             if self.numerator.is_full() {
-                output.push(self.numerator.sum / self.denominator.sum);
+                out[written] = self.numerator.sum / self.denominator.sum;
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 

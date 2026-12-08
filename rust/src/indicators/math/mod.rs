@@ -10,7 +10,9 @@ mod decay;
 mod extrema;
 
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{expect_option_count, parse_usize_option, single_input};
 use crate::indicators::shared::RingSum;
@@ -85,6 +87,36 @@ impl Indicator for Sum {
         }
 
         Ok(vec![output])
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(SUM_METADATA.name, inputs)?;
+        let period = parse_positive_period(SUM_METADATA.name, options)?;
+        let output_len = input.len().saturating_sub(period - 1);
+        validate_output_slices(&SUM_METADATA, outputs, 1)?;
+        ensure_output_len(&SUM_METADATA, outputs[0].len(), output_len, 0)?;
+
+        if output_len == 0 {
+            return Ok(0);
+        }
+
+        let out = &mut outputs[0][..output_len];
+        let mut state = RingSum::new(period);
+        let mut out_index = 0usize;
+        for &sample in input {
+            state.push(sample);
+            if state.is_full() {
+                out[out_index] = state.sum;
+                out_index += 1;
+            }
+        }
+
+        Ok(out_index)
     }
 
     fn create_stream(

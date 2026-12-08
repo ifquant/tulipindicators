@@ -3,7 +3,9 @@
 //! These wrappers keep the public registry complete while using the same batch/in-place contracts
 //! as native Tulip indicators.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{expect_option_count, parse_usize_option, single_input};
 
@@ -24,13 +26,24 @@ impl Indicator for Tsi {
         &TSI_METADATA
     }
 
-    fn lookback(&self, _options: &[Real]) -> Result<usize, IndicatorError> {
+    fn lookback(&self, options: &[Real]) -> Result<usize, IndicatorError> {
+        let _ = parse_periods(options)?;
         Ok(1)
     }
 
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = TsiStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = TsiStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -81,8 +94,33 @@ impl IndicatorStream for TsiStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(TSI_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let expected = if self.progress == 0 {
+            input.len().saturating_sub(1)
+        } else {
+            input.len()
+        };
+        let mut output = vec![0.0; expected];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(TSI_METADATA.name, inputs)?;
+        validate_output_slices(&TSI_METADATA, outputs, 1)?;
+        let expected = if self.progress == 0 {
+            input.len().saturating_sub(1)
+        } else {
+            input.len()
+        };
+        ensure_output_len(&TSI_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for &sample in input {
             match self.previous_price {
                 None => {
@@ -95,11 +133,12 @@ impl IndicatorStream for TsiStream {
                     self.z_ema_num = momentum;
                     self.y_ema_den = abs_momentum;
                     self.z_ema_den = abs_momentum;
-                    output.push(if self.z_ema_den != 0.0 {
+                    out[written] = if self.z_ema_den != 0.0 {
                         100.0 * (self.z_ema_num / self.z_ema_den)
                     } else {
                         0.0
-                    });
+                    };
+                    written += 1;
                     self.previous_price = Some(sample);
                     self.initialized = true;
                 }
@@ -114,11 +153,12 @@ impl IndicatorStream for TsiStream {
                     self.z_ema_den =
                         (self.y_ema_den - self.z_ema_den) * self.z_mul + self.z_ema_den;
 
-                    output.push(if self.z_ema_den != 0.0 {
+                    out[written] = if self.z_ema_den != 0.0 {
                         100.0 * (self.z_ema_num / self.z_ema_den)
                     } else {
                         0.0
-                    });
+                    };
+                    written += 1;
                     self.previous_price = Some(sample);
                 }
             }
@@ -126,7 +166,7 @@ impl IndicatorStream for TsiStream {
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 

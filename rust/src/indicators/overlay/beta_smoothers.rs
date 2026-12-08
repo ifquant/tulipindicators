@@ -3,7 +3,9 @@
 //! These implementations keep specialized smoothing formulas available without changing the public
 //! batch, in-place, stream, or registry contracts.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{
     double_input, expect_option_count, parse_usize_option, single_input,
@@ -66,22 +68,36 @@ impl Indicator for Alma {
 
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(ALMA_METADATA.name, inputs)?;
-        let (period, weights) = alma_weights(options)?;
-        let mut output = Vec::new();
-
-        if input.len() >= period {
-            for end in (period - 1)..input.len() {
-                let start = end + 1 - period;
-                let sum = input[start..=end]
-                    .iter()
-                    .zip(weights.iter())
-                    .map(|(value, weight)| value * weight)
-                    .sum();
-                output.push(sum);
-            }
-        }
-
+        let (period, _) = parse_alma_options(options).map(|(p, _, _)| (p, ()))?;
+        let output_len = input.len().saturating_sub(period - 1);
+        let mut output = vec![0.0; output_len];
+        let written = self.run_in_place(inputs, options, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
         Ok(vec![output])
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(ALMA_METADATA.name, inputs)?;
+        let (period, weights) = alma_weights(options)?;
+        let output_len = input.len().saturating_sub(period - 1);
+        validate_output_slices(&ALMA_METADATA, outputs, 1)?;
+        ensure_output_len(&ALMA_METADATA, outputs[0].len(), output_len, 0)?;
+
+        let out = &mut outputs[0][..output_len];
+        for (dst, end) in out.iter_mut().zip((period - 1)..input.len()) {
+            let start = end + 1 - period;
+            *dst = input[start..=end]
+                .iter()
+                .zip(weights.iter())
+                .map(|(value, weight)| value * weight)
+                .sum();
+        }
+        Ok(output_len)
     }
 
     fn create_stream(
@@ -106,6 +122,16 @@ impl Indicator for Ikhts {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = IkhtsStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -128,6 +154,16 @@ impl Indicator for Rmta {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = RmtaStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -141,13 +177,24 @@ impl Indicator for Mama {
         &MAMA_METADATA
     }
 
-    fn lookback(&self, _options: &[Real]) -> Result<usize, IndicatorError> {
+    fn lookback(&self, options: &[Real]) -> Result<usize, IndicatorError> {
+        let _ = parse_mama_options(options)?;
         Ok(6)
     }
 
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = MamaStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = MamaStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -186,9 +233,30 @@ impl IndicatorStream for IkhtsStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
-        let (high, low) = double_input(IKHTS_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let (high, _) = double_input(IKHTS_METADATA.name, inputs)?;
+        let mut output = vec![0.0; high.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (high, low) = double_input(IKHTS_METADATA.name, inputs)?;
+        validate_output_slices(&IKHTS_METADATA, outputs, 1)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&IKHTS_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for (&high_value, &low_value) in high.iter().zip(low) {
             self.high_queue.push(self.progress, high_value);
             self.low_queue.push(self.progress, low_value);
@@ -197,13 +265,14 @@ impl IndicatorStream for IkhtsStream {
             self.low_queue.evict_before(min_index);
 
             if self.progress + 1 >= self.period {
-                output.push((self.high_queue.front_value() + self.low_queue.front_value()) / 2.0);
+                out[written] = (self.high_queue.front_value() + self.low_queue.front_value()) / 2.0;
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 
@@ -300,8 +369,35 @@ impl IndicatorStream for MamaStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(MAMA_METADATA.name, inputs)?;
-        let mut mama_output = Vec::new();
-        let mut fama_output = Vec::new();
+        let mut mama_output = vec![0.0; input.len()];
+        let mut fama_output = vec![0.0; input.len()];
+        let written = self.feed_in_place(
+            inputs,
+            &mut [mama_output.as_mut_slice(), fama_output.as_mut_slice()],
+        )?;
+        mama_output.truncate(written);
+        fama_output.truncate(written);
+        Ok(vec![mama_output, fama_output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(MAMA_METADATA.name, inputs)?;
+        validate_output_slices(&MAMA_METADATA, outputs, 2)?;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(6)
+            .saturating_sub(self.progress.saturating_sub(6));
+        ensure_output_len(&MAMA_METADATA, outputs[0].len(), expected, 0)?;
+        ensure_output_len(&MAMA_METADATA, outputs[1].len(), expected, 1)?;
+        let (first, second) = outputs.split_at_mut(1);
+        let mama_output = &mut first[0];
+        let fama_output = &mut second[0];
+        let mut written = 0usize;
 
         for &sample in input {
             if self.progress < 6 {
@@ -391,12 +487,13 @@ impl IndicatorStream for MamaStream {
                 + (1.0 - 0.5 * self.alpha.current()) * self.fama.current();
             self.fama.push(fama);
 
-            mama_output.push(self.mama.current());
-            fama_output.push(self.fama.current());
+            mama_output[written] = self.mama.current();
+            fama_output[written] = self.fama.current();
+            written += 1;
             self.progress += 1;
         }
 
-        Ok(vec![mama_output, fama_output])
+        Ok(written)
     }
 }
 
@@ -424,9 +521,30 @@ impl IndicatorStream for RmtaStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(RMTA_METADATA.name, inputs)?;
-        let alpha = 1.0 - self.beta;
-        let mut output = Vec::new();
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(RMTA_METADATA.name, inputs)?;
+        validate_output_slices(&RMTA_METADATA, outputs, 1)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&RMTA_METADATA, outputs[0].len(), expected, 0)?;
+
+        let alpha = 1.0 - self.beta;
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for &sample in input {
             match (self.b, self.rmta) {
                 (None, None) => {
@@ -434,6 +552,10 @@ impl IndicatorStream for RmtaStream {
                     let rmta = (1.0 - alpha) * sample + alpha * (sample + b);
                     self.b = Some(b);
                     self.rmta = Some(rmta);
+                    if self.progress + 1 >= self.period {
+                        out[written] = rmta;
+                        written += 1;
+                    }
                 }
                 (Some(b), Some(rmta)) => {
                     let next_b = (1.0 - alpha) * b + sample;
@@ -441,7 +563,8 @@ impl IndicatorStream for RmtaStream {
                     self.b = Some(next_b);
                     self.rmta = Some(next_rmta);
                     if self.progress + 1 >= self.period {
-                        output.push(next_rmta);
+                        out[written] = next_rmta;
+                        written += 1;
                     }
                 }
                 _ => unreachable!("rmta state should initialize together"),
@@ -450,7 +573,7 @@ impl IndicatorStream for RmtaStream {
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 

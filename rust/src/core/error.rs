@@ -49,6 +49,13 @@ pub enum IndicatorError {
         expected: usize,
         actual: usize,
     },
+    /// Indicator expects an input slot (e.g. `real2` or `periods`) that cannot be bound from OHLCV.
+    UnsupportedInputSlot {
+        indicator: &'static str,
+        slot: &'static str,
+    },
+    /// Indicator requires multiple/OHLCV inputs and cannot be nested on a single series.
+    NotSingleSeries { indicator: &'static str },
     /// The implementation returned data that violates an internal API contract.
     InternalInvariant {
         indicator: &'static str,
@@ -107,6 +114,14 @@ impl fmt::Display for IndicatorError {
             } => write!(
                 f,
                 "{indicator}: output buffer {output_index} has length {actual}, expected at least {expected}"
+            ),
+            Self::UnsupportedInputSlot { indicator, slot } => write!(
+                f,
+                "{indicator}: input slot `{slot}` cannot be bound automatically from OhlcvView"
+            ),
+            Self::NotSingleSeries { indicator } => write!(
+                f,
+                "{indicator}: requires multi-column OHLCV inputs and cannot nest on a single series"
             ),
             Self::InternalInvariant { indicator, reason } => {
                 write!(f, "{indicator}: internal invariant violated: {reason}")

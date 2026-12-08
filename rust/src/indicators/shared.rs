@@ -382,6 +382,10 @@ impl RingSum {
     pub fn is_full(&self) -> bool {
         self.len == self.capacity
     }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
 }
 
 /// Rolling variance result container.

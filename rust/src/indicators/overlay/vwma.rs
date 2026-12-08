@@ -3,7 +3,9 @@
 //! The numerator and volume denominator are maintained as rolling sums for constant-time updates
 //! after the initial window.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{double_input, expect_option_count, parse_usize_option};
 use crate::indicators::shared::RingSum;
@@ -52,6 +54,39 @@ impl Indicator for Vwma {
         }
 
         Ok(vec![output])
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (close, volume) = double_input(METADATA.name, inputs)?;
+        let period = parse_period(options)?;
+        let output_len = close.len().saturating_sub(period - 1);
+        validate_output_slices(&METADATA, outputs, 1)?;
+        ensure_output_len(&METADATA, outputs[0].len(), output_len, 0)?;
+
+        if output_len == 0 {
+            return Ok(0);
+        }
+
+        let mut weighted_sum = RingSum::new(period);
+        let mut volume_sum = RingSum::new(period);
+        let out = &mut outputs[0][..output_len];
+        let mut out_index = 0usize;
+
+        for (&price, &vol) in close.iter().zip(volume.iter()) {
+            weighted_sum.push(price * vol);
+            volume_sum.push(vol);
+            if weighted_sum.is_full() {
+                out[out_index] = weighted_sum.sum / volume_sum.sum;
+                out_index += 1;
+            }
+        }
+
+        Ok(out_index)
     }
 
     fn create_stream(

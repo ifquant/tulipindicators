@@ -1,5 +1,5 @@
 use tulipindicators::{
-    find, run_aligned_by_name, Bbi, Bias, Ene, Indicator, IndicatorCategory, IndicatorError, Kdj,
+    eval_ohlcv, find, Bbi, Bias, Ene, Indicator, IndicatorCategory, IndicatorError, Kdj, OhlcvView,
     Real, Tower,
 };
 
@@ -32,10 +32,7 @@ fn china_futures_kdj_matches_formula_in_place_and_chunked_stream() -> Result<(),
     assert_eq!(outs[0].len(), expected_len);
 
     // Verify exact J = 3K - 2D identity on every bar.
-    for i in 0..expected_len {
-        let k = outs[0][i];
-        let d = outs[1][i];
-        let j = outs[2][i];
+    for ((&k, &d), &j) in outs[0].iter().zip(outs[1].iter()).zip(outs[2].iter()) {
         assert!((j - (3.0 * k - 2.0 * d)).abs() <= 1e-10);
     }
 
@@ -68,10 +65,12 @@ fn china_futures_kdj_matches_formula_in_place_and_chunked_stream() -> Result<(),
     assert_close_slice(&sd, &outs[1], 1e-10, "kdj_d stream");
     assert_close_slice(&sj, &outs[2], 1e-10, "kdj_j stream");
 
-    let frame = run_aligned_by_name("kdj", &[&high, &low, &close], &opts)?;
+    let frame = eval_ohlcv("kdj", &OhlcvView::from_hlc(&high, &low, &close), &opts)?;
     assert_eq!(frame.lookback, 8);
     assert_eq!(frame.columns.len(), 3);
     assert_eq!(frame.columns[2].name, "kdj_j");
+    assert!(!frame.columns[0].is_valid(7));
+    assert!(frame.columns[0].is_valid(8));
     Ok(())
 }
 
@@ -106,7 +105,9 @@ fn china_futures_bias_bbi_ene_match_exact_math_and_stream() -> Result<(), Indica
     };
     let expected_bbi0 = 0.25 * (sma(23, 3) + sma(23, 6) + sma(23, 12) + sma(23, 24));
     assert!((bbi_single[0] - expected_bbi0).abs() <= 1e-10);
-    let mut bbi_stream = Bbi.create_stream(&[3.0, 6.0, 12.0, 24.0])?.expect("bbi stream");
+    let mut bbi_stream = Bbi
+        .create_stream(&[3.0, 6.0, 12.0, 24.0])?
+        .expect("bbi stream");
     let mut bbi_streamed = bbi_stream.feed_single(&[&closes[..10]])?;
     bbi_streamed.extend(bbi_stream.feed_single(&[&closes[10..30]])?);
     bbi_streamed.extend(bbi_stream.feed_single(&[&closes[30..]])?);
@@ -125,9 +126,18 @@ fn china_futures_bias_bbi_ene_match_exact_math_and_stream() -> Result<(), Indica
     assert_close_slice(&ene_streamed[1], &ene_outs[1], 1e-10, "ene_middle stream");
     assert_close_slice(&ene_streamed[2], &ene_outs[2], 1e-10, "ene_upper stream");
 
-    assert_eq!(find("bbi").unwrap().metadata().category, IndicatorCategory::Overlay);
-    assert_eq!(find("ene").unwrap().metadata().category, IndicatorCategory::Overlay);
-    assert_eq!(find("bias").unwrap().metadata().category, IndicatorCategory::Indicator);
+    assert_eq!(
+        find("bbi").unwrap().metadata().category,
+        IndicatorCategory::Overlay
+    );
+    assert_eq!(
+        find("ene").unwrap().metadata().category,
+        IndicatorCategory::Overlay
+    );
+    assert_eq!(
+        find("bias").unwrap().metadata().category,
+        IndicatorCategory::Indicator
+    );
     Ok(())
 }
 
@@ -167,6 +177,9 @@ fn china_futures_tower_tracks_price_scale_reversals_and_stream_parity() -> Resul
     }
     assert_close_slice(&sl, &outs[0], 1e-12, "tower_line stream");
     assert_close_slice(&sp, &outs[1], 1e-12, "tower_pivot stream");
-    assert_eq!(find("tower").unwrap().metadata().category, IndicatorCategory::Overlay);
+    assert_eq!(
+        find("tower").unwrap().metadata().category,
+        IndicatorCategory::Overlay
+    );
     Ok(())
 }

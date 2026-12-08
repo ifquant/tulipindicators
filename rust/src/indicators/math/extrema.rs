@@ -245,6 +245,43 @@ fn run_midpoint_batch(input: &[Real], period: usize, output: &mut [Real]) -> usi
     out_index
 }
 
+fn run_extrema_in_place(
+    metadata: &'static IndicatorMetadata,
+    inputs: &[&[Real]],
+    options: &[Real],
+    outputs: &mut [&mut [Real]],
+    kind: ExtremaKind,
+    emit_index: bool,
+) -> Result<usize, IndicatorError> {
+    let input = single_input(metadata.name, inputs)?;
+    let period = parse_positive_period(metadata.name, options)?;
+    let output_len = input.len().saturating_sub(period - 1);
+    validate_output_slices(metadata, outputs, 1)?;
+    ensure_output_len(metadata, outputs[0].len(), output_len, 0)?;
+
+    if output_len == 0 {
+        return Ok(0);
+    }
+
+    let out = &mut outputs[0][..output_len];
+    let mut queue = MonotonicQueue::new(kind);
+    let mut out_index = 0usize;
+    for (index, &sample) in input.iter().enumerate() {
+        queue.push(index, sample);
+        if index + 1 >= period {
+            queue.evict_before(index + 1 - period);
+            out[out_index] = if emit_index {
+                queue.front_index() as Real
+            } else {
+                queue.front_value()
+            };
+            out_index += 1;
+        }
+    }
+
+    Ok(out_index)
+}
+
 fn run_extrema(
     metadata: &'static IndicatorMetadata,
     inputs: &[&[Real]],
@@ -511,6 +548,22 @@ impl Indicator for Max {
         run_extrema(&MAX_METADATA, inputs, options, ExtremaKind::Max)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        run_extrema_in_place(
+            &MAX_METADATA,
+            inputs,
+            options,
+            outputs,
+            ExtremaKind::Max,
+            false,
+        )
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -537,6 +590,22 @@ impl Indicator for Min {
 
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         run_extrema(&MIN_METADATA, inputs, options, ExtremaKind::Min)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        run_extrema_in_place(
+            &MIN_METADATA,
+            inputs,
+            options,
+            outputs,
+            ExtremaKind::Min,
+            false,
+        )
     }
 
     fn create_stream(
@@ -567,6 +636,22 @@ impl Indicator for MaxIndex {
         run_extrema_index(&MAXINDEX_METADATA, inputs, options, ExtremaKind::Max)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        run_extrema_in_place(
+            &MAXINDEX_METADATA,
+            inputs,
+            options,
+            outputs,
+            ExtremaKind::Max,
+            true,
+        )
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -593,6 +678,22 @@ impl Indicator for MinIndex {
 
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         run_extrema_index(&MININDEX_METADATA, inputs, options, ExtremaKind::Min)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        run_extrema_in_place(
+            &MININDEX_METADATA,
+            inputs,
+            options,
+            outputs,
+            ExtremaKind::Min,
+            true,
+        )
     }
 
     fn create_stream(

@@ -65,6 +65,8 @@ fn documentation_style_harness_covers_expected_files() {
 fn public_api_modules_have_crate_or_item_docs() {
     let required_files = [
         "rust/src/lib.rs",
+        "rust/src/batch.rs",
+        "rust/src/catalog.rs",
         "rust/src/core/indicator.rs",
         "rust/src/core/error.rs",
         "rust/src/core/types.rs",

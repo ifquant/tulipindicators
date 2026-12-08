@@ -1,30 +1,46 @@
-//! Rust bindings for Tulip Indicators.
+//! Rust technical-indicator core for `alpha2` and `tradeblazer`.
 //!
-//! The public API is split into three layers:
+//! The public API is organized into three orthogonal layers:
 //!
-//! - batch indicators through [`Indicator`]
-//! - stream indicators through [`IndicatorStream`]
-//! - bounded incremental state through [`IndicatorState`] and [`DynamicIndicatorState`]
-//! - row-aligned frames through [`IndicatorFrame`] and [`DynamicIndicatorFrameState`]
+//! - **Batch & Catalog** ([`batch`], [`catalog`]): zero-intermediate-allocation, NaN-aligned
+//!   evaluation on typed [`OhlcvView`] / [`OhlcvBuf`], native indicator-on-indicator nesting
+//!   ([`eval_series`], [`eval_nested_ohlcv`]), reusable [`IndicatorWorkspace`], and typed
+//!   metadata ([`InputSlot`], [`ParamSpec`], [`OutputSpec`], [`IndicatorDescriptor`]).
+//! - **Low-level Trait & Stream** ([`Indicator`], [`IndicatorStream`], [`IndicatorState`]):
+//!   short-output kernels (`run`, `run_single`, `run_in_place`) and incremental state.
+//! - **Candlestick Patterns** ([`candles`]): 26 classical candlestick pattern detectors.
 //!
-//! Batch calls are the release-facing default for offline analysis and benchmarks.
-//! Use [`Indicator::run`] for owned output, [`Indicator::run_single`] for single-output
-//! indicators, and [`Indicator::run_in_place`] when you want caller-owned buffers.
+//! # Batch OHLCV example
 //!
-//! Stream and state APIs are for row-by-row or sample-by-sample processing. State
-//! history is bounded, and [`IndicatorState::history_capacity`] must be greater than
-//! zero. If you do not need indexed history, prefer [`IndicatorStream`] over extra
-//! state.
+//! ```
+//! use tulipindicators::{eval_ohlcv, OhlcvView, Real};
 //!
-//! Frame APIs are for consumers that need vectors aligned to the original input
-//! rows, such as chart panels, statistical matrices, and strategy windows. Warmup
-//! rows stay present and are marked with a validity mask instead of being dropped.
+//! let closes: Vec<Real> = vec![100.0, 101.0, 102.0, 101.5, 103.0];
+//! let frame = eval_ohlcv("sma", &OhlcvView::from_close(&closes), &[3.0])?;
+//! let sma = frame.primary().expect("sma output column");
 //!
-//! For deeper guides and registry details, see `tutorials/indicator-api.md`,
-//! `tutorials/state-api.md`, `tutorials/indicator-reference.md`, and the focused
-//! examples under `examples/`.
+//! assert_eq!(frame.lookback, 2);
+//! assert!(sma.get(0).is_none());
+//! assert!(sma.get(1).is_none());
+//! assert_eq!(sma.get(2), Some(101.0));
+//! # Ok::<(), tulipindicators::IndicatorError>(())
+//! ```
 //!
-//! # Batch example
+//! # Indicator nesting example (`SMA(RSI(3), 2)`)
+//!
+//! ```
+//! use tulipindicators::{eval_nested_ohlcv, OhlcvView, Real};
+//!
+//! let closes: Vec<Real> = vec![100.0, 101.0, 102.0, 101.5, 103.0, 104.0, 105.0];
+//! let nested = eval_nested_ohlcv("sma", &[2.0], "rsi", &[3.0], 0, &OhlcvView::from_close(&closes))?;
+//!
+//! assert!(!nested.is_overlay);
+//! assert_eq!(nested.input_len, closes.len());
+//! assert!(nested.primary().unwrap().get(closes.len() - 1).is_some());
+//! # Ok::<(), tulipindicators::IndicatorError>(())
+//! ```
+//!
+//! # Low-level batch example
 //!
 //! ```
 //! use tulipindicators::{Indicator, Real, Rsi};
@@ -34,76 +50,21 @@
 //! assert!(!values.is_empty());
 //! # Ok::<(), tulipindicators::IndicatorError>(())
 //! ```
-//!
-//! # Row-aligned frame example
-//!
-//! ```
-//! use tulipindicators::{run_aligned_by_name, Real};
-//!
-//! let closes: Vec<Real> = vec![1.0, 2.0, 3.0, 4.0, 5.0];
-//! let frame = run_aligned_by_name("sma", &[&closes], &[3.0])?;
-//! let sma = frame.column("sma").expect("sma output column");
-//!
-//! assert_eq!(sma.valid, vec![false, false, true, true, true]);
-//! assert_eq!(sma.values, vec![0.0, 0.0, 2.0, 3.0, 4.0]);
-//! # Ok::<(), tulipindicators::IndicatorError>(())
-//! ```
-//!
-//! # Incremental example
-//!
-//! ```
-//! use tulipindicators::{IndicatorState, Real, Rsi};
-//!
-//! let closes: Vec<Real> = vec![100.0, 101.0, 102.0, 101.5, 103.0];
-//! let mut state = Rsi::state(&[3.0], 8)?;
-//! let seeded = state.seed(&closes)?;
-//! assert!(seeded <= closes.len());
-//! assert_eq!(state.latest(), state.get(0));
-//! # Ok::<(), tulipindicators::IndicatorError>(())
-//! ```
-//!
-//! # Stream example
-//!
-//! ```
-//! use tulipindicators::{Indicator, IndicatorStream, Real, Sma};
-//!
-//! let closes: Vec<Real> = vec![100.0, 101.0, 102.0, 101.5, 103.0];
-//! let mut stream = Sma
-//!     .create_stream(&[3.0])?
-//!     .expect("SMA supports incremental streaming");
-//! let values = stream.feed_single(&[&closes])?;
-//! assert!(!values.is_empty());
-//! # Ok::<(), tulipindicators::IndicatorError>(())
-//! ```
-//!
-//! # Dynamic state example
-//!
-//! ```
-//! use tulipindicators::{DynamicIndicatorState, IndicatorStateFactory, Real, RSI};
-//!
-//! let closes: Vec<Real> = vec![100.0, 101.0, 102.0, 101.5, 103.0];
-//! let mut state = DynamicIndicatorState::from_name("rsi", &[3.0], 8)?;
-//! state.seed_columns(&[&closes])?;
-//! let _ = state.update(&[103.5])?;
-//!
-//! let mut typed = RSI.dynamic_state(&[3.0], 8)?;
-//! typed.seed_columns(&[&closes])?;
-//! let _ = typed.update(&[103.5])?;
-//! assert_eq!(typed.latest_ref(), state.latest_ref());
-//! # Ok::<(), tulipindicators::IndicatorError>(())
-//! ```
-//!
+
+pub mod batch;
 pub mod benchmark;
 pub mod candles;
+pub mod catalog;
 pub mod core;
-pub mod frame;
-pub mod frame_state;
 pub mod indicators;
-#[cfg(feature = "ndarray")]
-pub mod ndarray_api;
 pub mod registry;
 pub mod state;
 
+pub use crate::batch::{
+    eval_into, eval_nested_ohlcv, eval_ohlcv, eval_ohlcv_indicator, eval_ohlcv_into, eval_series,
+    eval_series_indicator, eval_series_into, AlignedColumn, AlignedFrame, IndicatorWorkspace,
+    WorkspaceView,
+};
 pub use crate::candles::{
     all_candles, candle_count, find_candle, get_candle_info, run_candle_named, run_candle_pattern,
     run_candles, CandleConfig, CandleHit, CandleInfo, CandleResult, CandleSet,
@@ -114,11 +75,13 @@ pub use crate::candles::{
     TC_MARUBOZU, TC_MORNING_DOJI_STAR, TC_MORNING_STAR, TC_NONE, TC_SHOOTING_STAR, TC_SPINNING_TOP,
     TC_STAR, TC_THREE_BLACK_CROWS, TC_THREE_WHITE_SOLDIERS, TC_WHITE_MARUBOZU,
 };
+pub use crate::catalog::{all_descriptors, describe, IndicatorDescriptor};
 pub use crate::core::error::IndicatorError;
 pub use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
-pub use crate::core::types::{IndicatorCategory, Real};
-pub use crate::frame::{run_aligned, run_aligned_by_name, IndicatorColumn, IndicatorFrame};
-pub use crate::frame_state::{DynamicIndicatorFrameState, IndicatorUpdate};
+pub use crate::core::types::{
+    BarSample, IndicatorCategory, InputSlot, OhlcvBuf, OhlcvView, OutputPlotKind, OutputSpec,
+    ParamKind, ParamSpec, Real, MAX_INDICATOR_INPUTS,
+};
 pub use crate::indicators::indicator::{
     Adx, AdxState, Adxr, AdxrState, Atr, AtrState, Bias, Di, DiState, Dm, DmState, Dx, DxState,
     Kdj, Macd, MacdState, Natr, NatrState, Ppo, PpoState, Rsi, RsiState, Stoch, StochState,
@@ -126,8 +89,6 @@ pub use crate::indicators::indicator::{
 pub use crate::indicators::overlay::{
     Bbi, Ema, EmaState, Ene, Sma, SmaState, Tower, Wilders, WildersState,
 };
-#[cfg(feature = "ndarray")]
-pub use crate::ndarray_api::{run_aligned_ndarray, run_aligned_ndarray_by_name};
 pub use crate::registry::{
     all, find, ATR, BBANDS, BBI, BIAS, DEMA, EMA, ENE, KDJ, MACD, RSI, SMA, STOCH, TEMA, TOWER,
     TRIX,

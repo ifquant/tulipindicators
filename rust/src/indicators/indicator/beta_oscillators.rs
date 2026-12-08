@@ -3,7 +3,9 @@
 //! The implementations favor direct batch kernels so callers can still use the zero-allocation
 //! `run_in_place` path even for compatibility indicators.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{
     expect_option_count, parse_usize_option, single_input, triple_input,
@@ -59,6 +61,16 @@ impl Indicator for Posc {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = PoscStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -81,6 +93,16 @@ impl Indicator for Rvi {
         stream.feed(inputs)
     }
 
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = RviStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
+    }
+
     fn create_stream(
         &self,
         options: &[Real],
@@ -101,6 +123,16 @@ impl Indicator for Smi {
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let mut stream = SmiStream::new(options)?;
         stream.feed(inputs)
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = SmiStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -142,9 +174,30 @@ impl IndicatorStream for PoscStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
-        let (high, low, close) = triple_input(POSC_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let (high, _, _) = triple_input(POSC_METADATA.name, inputs)?;
+        let mut output = vec![0.0; high.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (high, low, close) = triple_input(POSC_METADATA.name, inputs)?;
+        validate_output_slices(&POSC_METADATA, outputs, 1)?;
+        let lookback = self.regression.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&POSC_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for ((&high_value, &low_value), &close_value) in high.iter().zip(low).zip(close) {
             if self.highs.len() == self.regression.period {
                 self.highs.pop_front();
@@ -171,13 +224,14 @@ impl IndicatorStream for PoscStream {
                 }
 
                 let osc = (close_value - the_min) / (the_max - the_min) * 100.0;
-                output.push(self.ema.feed(osc));
+                out[written] = self.ema.feed(osc);
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 
@@ -215,8 +269,29 @@ impl IndicatorStream for RviStream {
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
         let input = single_input(RVI_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(RVI_METADATA.name, inputs)?;
+        validate_output_slices(&RVI_METADATA, outputs, 1)?;
+        let lookback = self.regression.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&RVI_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for &sample in input {
             if let Some(values) = self.regression.feed(sample) {
                 let higher = sample - values.value_at(self.regression.period as Real);
@@ -238,17 +313,18 @@ impl IndicatorStream for RviStream {
                 }
 
                 let total = self.gains_ema + self.losses_ema;
-                output.push(if total == 0.0 {
+                out[written] = if total == 0.0 {
                     50.0
                 } else {
                     self.gains_ema / total * 100.0
-                });
+                };
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 
@@ -289,9 +365,30 @@ impl IndicatorStream for SmiStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
-        let (high, low, close) = triple_input(SMI_METADATA.name, inputs)?;
-        let mut output = Vec::new();
+        let (high, _, _) = triple_input(SMI_METADATA.name, inputs)?;
+        let mut output = vec![0.0; high.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (high, low, close) = triple_input(SMI_METADATA.name, inputs)?;
+        validate_output_slices(&SMI_METADATA, outputs, 1)?;
+        let lookback = self.q_period - 1;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&SMI_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for ((&high_value, &low_value), &close_value) in high.iter().zip(low).zip(close) {
             self.high_queue.push(self.progress, high_value);
             self.low_queue.push(self.progress, low_value);
@@ -311,13 +408,14 @@ impl IndicatorStream for SmiStream {
                 let ema_s_num = self.ema_s_num.feed(ema_r_num);
                 let ema_r_den = self.ema_r_den.feed(den);
                 let ema_s_den = self.ema_s_den.feed(ema_r_den);
-                output.push(100.0 * ema_s_num / (0.5 * ema_s_den));
+                out[written] = 100.0 * ema_s_num / (0.5 * ema_s_den);
+                written += 1;
             }
 
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 

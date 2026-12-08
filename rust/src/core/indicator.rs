@@ -1,7 +1,10 @@
 //! Core indicator traits and metadata.
 
+use crate::catalog;
 use crate::core::error::IndicatorError;
-use crate::core::types::{IndicatorCategory, Real};
+use crate::core::types::{
+    IndicatorCategory, InputSlot, OutputSpec, ParamSpec, Real, MAX_INDICATOR_INPUTS,
+};
 
 /// Static description of an indicator's public shape.
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +21,52 @@ pub struct IndicatorMetadata {
     pub option_names: &'static [&'static str],
     /// Output series names in call order.
     pub output_names: &'static [&'static str],
+}
+
+impl IndicatorMetadata {
+    /// Returns `true` if this indicator overlays on the primary price axis by default.
+    #[inline]
+    pub const fn is_overlay(&self) -> bool {
+        matches!(self.category, IndicatorCategory::Overlay)
+    }
+
+    /// Resolve typed [`InputSlot`]s without heap allocation.
+    #[inline]
+    pub fn input_slots(&self) -> ([InputSlot; MAX_INDICATOR_INPUTS], usize) {
+        catalog::input_slots_for(self)
+    }
+
+    /// Returns `true` if all input slots can be bound automatically from an [`crate::OhlcvView`].
+    #[inline]
+    pub fn supports_ohlcv(&self) -> bool {
+        let (slots, count) = self.input_slots();
+        slots[..count].iter().all(|slot| slot.is_ohlcv_bindable())
+    }
+
+    /// Returns `true` if this indicator takes a single numeric series and supports indicator nesting.
+    #[inline]
+    pub fn supports_single_series(&self) -> bool {
+        let (slots, count) = self.input_slots();
+        count == 1 && matches!(slots[0], InputSlot::Real | InputSlot::Close)
+    }
+
+    /// Return typed parameter specifications (including valid defaults and UI bounds).
+    #[inline]
+    pub fn param_specs(&self) -> &'static [ParamSpec] {
+        catalog::param_specs_for(self)
+    }
+
+    /// Build the standard valid default parameter vector for this indicator.
+    #[inline]
+    pub fn default_options(&self) -> Vec<Real> {
+        catalog::default_options_for(self)
+    }
+
+    /// Return typed output specifications including recommended chart plot styles.
+    #[inline]
+    pub fn output_specs(&self) -> Vec<OutputSpec> {
+        catalog::output_specs_for(self)
+    }
 }
 
 /// Batch indicator interface.

@@ -3,7 +3,9 @@
 //! The state machine mirrors the C implementation closely so reversals, acceleration updates, and
 //! clamping rules stay explicit in the hot loop.
 use crate::core::error::IndicatorError;
-use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
+use crate::core::indicator::{
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
+};
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{double_input, expect_option_count};
 
@@ -30,8 +32,23 @@ impl Indicator for Psar {
     }
 
     fn run(&self, inputs: &[&[Real]], options: &[Real]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (high, _low) = double_input(METADATA.name, inputs)?;
+        let output_len = high.len().saturating_sub(1);
+        let mut output = vec![0.0; output_len];
         let mut stream = PsarStream::new(options)?;
-        stream.feed(inputs)
+        let produced = stream.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(produced);
+        Ok(vec![output])
+    }
+
+    fn run_in_place(
+        &self,
+        inputs: &[&[Real]],
+        options: &[Real],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let mut stream = PsarStream::new(options)?;
+        stream.feed_in_place(inputs, outputs)
     }
 
     fn create_stream(
@@ -86,9 +103,34 @@ impl IndicatorStream for PsarStream {
     }
 
     fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
-        let (high, low) = double_input(METADATA.name, inputs)?;
-        let mut output = Vec::with_capacity(high.len().saturating_sub(1));
+        let (high, _low) = double_input(METADATA.name, inputs)?;
+        let expected = if self.progress == 0 {
+            high.len().saturating_sub(1)
+        } else {
+            high.len()
+        };
+        let mut output = vec![0.0; expected];
+        let produced = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(produced);
+        Ok(vec![output])
+    }
 
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (high, low) = double_input(METADATA.name, inputs)?;
+        validate_output_slices(&METADATA, outputs, 1)?;
+        let expected = if self.progress == 0 {
+            high.len().saturating_sub(1)
+        } else {
+            high.len()
+        };
+        ensure_output_len(&METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
         for (&high, &low) in high.iter().zip(low.iter()) {
             match (self.first, self.state) {
                 (None, None) => {
@@ -109,12 +151,14 @@ impl IndicatorStream for PsarStream {
                         prev2_low: 0.0,
                         has_prev2: false,
                     };
-                    output.push(state.advance(high, low, self.accel_step, self.accel_max));
+                    out[written] = state.advance(high, low, self.accel_step, self.accel_max);
+                    written += 1;
                     self.state = Some(state);
                     self.first = Some((high, low));
                 }
                 (_, Some(mut state)) => {
-                    output.push(state.advance(high, low, self.accel_step, self.accel_max));
+                    out[written] = state.advance(high, low, self.accel_step, self.accel_max);
+                    written += 1;
                     self.state = Some(state);
                     self.first = Some((high, low));
                 }
@@ -123,7 +167,7 @@ impl IndicatorStream for PsarStream {
             self.progress += 1;
         }
 
-        Ok(vec![output])
+        Ok(written)
     }
 }
 
