@@ -90,6 +90,7 @@ impl Indicator for Atr {
     }
 }
 
+#[derive(Clone)]
 struct AtrStream {
     period: usize,
     progress: usize,

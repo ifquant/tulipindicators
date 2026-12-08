@@ -4,12 +4,14 @@
 //! option parsing accepts the additional MA-type controls.
 use crate::core::error::IndicatorError;
 use crate::core::indicator::{
-    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata,
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
 };
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{expect_option_count, parse_usize_option, single_input};
 use crate::indicators::indicator::Macd;
-use crate::indicators::overlay::talib_ma::{ma_lookback, parse_ma_type, run_ma_batch};
+use crate::indicators::overlay::talib_ma::{
+    create_ma_stream, ma_lookback, parse_ma_type, run_ma_batch,
+};
 
 const METADATA: IndicatorMetadata = IndicatorMetadata {
     name: "macdext",
@@ -109,6 +111,155 @@ impl Indicator for MacdExt {
             &mut signal_slice[0][..output_len],
             &mut hist_slice[0][..output_len],
         )
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        Ok(Some(Box::new(MacdExtStream::new(options)?)))
+    }
+}
+
+#[derive(Clone)]
+enum MacdExtStreamBackend {
+    PlainEma(Box<dyn IndicatorStream>),
+    Composed {
+        fast: Box<dyn IndicatorStream>,
+        slow: Box<dyn IndicatorStream>,
+        signal: Box<dyn IndicatorStream>,
+        lookback_largest: usize,
+        total_lookback: usize,
+    },
+}
+
+#[derive(Clone)]
+struct MacdExtStream {
+    progress: usize,
+    backend: MacdExtStreamBackend,
+}
+
+impl MacdExtStream {
+    fn new(options: &[Real]) -> Result<Self, IndicatorError> {
+        let parsed = parse_options(options)?;
+        if uses_plain_ema_macd(&parsed) {
+            let macd_stream = Macd
+                .create_stream(&[
+                    parsed.fast_period as Real,
+                    parsed.slow_period as Real,
+                    parsed.signal_period as Real,
+                ])?
+                .ok_or(IndicatorError::InternalInvariant {
+                    indicator: METADATA.name,
+                    reason: "macd does not provide a stream",
+                })?;
+            return Ok(Self {
+                progress: 0,
+                backend: MacdExtStreamBackend::PlainEma(macd_stream),
+            });
+        }
+
+        let fast_lb = ma_lookback(parsed.fast_period, parsed.fast_type)?;
+        let slow_lb = ma_lookback(parsed.slow_period, parsed.slow_type)?;
+        let signal_lb = ma_lookback(parsed.signal_period, parsed.signal_type)?;
+        let lookback_largest = fast_lb.max(slow_lb);
+        Ok(Self {
+            progress: 0,
+            backend: MacdExtStreamBackend::Composed {
+                fast: create_ma_stream(parsed.fast_period, parsed.fast_type)?,
+                slow: create_ma_stream(parsed.slow_period, parsed.slow_type)?,
+                signal: create_ma_stream(parsed.signal_period, parsed.signal_type)?,
+                lookback_largest,
+                total_lookback: lookback_largest + signal_lb,
+            },
+        })
+    }
+}
+
+impl IndicatorStream for MacdExtStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let input = single_input(METADATA.name, inputs)?;
+        let mut macd = vec![0.0; input.len()];
+        let mut signal = vec![0.0; input.len()];
+        let mut hist = vec![0.0; input.len()];
+        let written = self.feed_in_place(
+            inputs,
+            &mut [
+                macd.as_mut_slice(),
+                signal.as_mut_slice(),
+                hist.as_mut_slice(),
+            ],
+        )?;
+        macd.truncate(written);
+        signal.truncate(written);
+        hist.truncate(written);
+        Ok(vec![macd, signal, hist])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(METADATA.name, inputs)?;
+        validate_output_slices(&METADATA, outputs, 3)?;
+        match &mut self.backend {
+            MacdExtStreamBackend::PlainEma(inner) => {
+                let written = inner.feed_in_place(inputs, outputs)?;
+                self.progress = inner.progress();
+                Ok(written)
+            }
+            MacdExtStreamBackend::Composed {
+                fast,
+                slow,
+                signal,
+                lookback_largest,
+                total_lookback,
+            } => {
+                let expected = self
+                    .progress
+                    .saturating_add(input.len())
+                    .saturating_sub(*total_lookback)
+                    .saturating_sub(self.progress.saturating_sub(*total_lookback));
+                ensure_output_len(&METADATA, outputs[0].len(), expected, 0)?;
+                ensure_output_len(&METADATA, outputs[1].len(), expected, 1)?;
+                ensure_output_len(&METADATA, outputs[2].len(), expected, 2)?;
+
+                let (macd_slice, rest) = outputs.split_at_mut(1);
+                let (signal_slice, hist_slice) = rest.split_at_mut(1);
+                let macd_out = &mut macd_slice[0];
+                let signal_out = &mut signal_slice[0];
+                let hist_out = &mut hist_slice[0];
+
+                let mut written = 0usize;
+                let mut fast_val = [0.0; 1];
+                let mut slow_val = [0.0; 1];
+                let mut sig_val = [0.0; 1];
+                for &sample in input {
+                    let fast_ready = fast.step(&[sample], &mut fast_val)?;
+                    let slow_ready = slow.step(&[sample], &mut slow_val)?;
+                    if self.progress >= *lookback_largest && fast_ready && slow_ready {
+                        let diff = fast_val[0] - slow_val[0];
+                        if signal.step(&[diff], &mut sig_val)? {
+                            macd_out[written] = diff;
+                            signal_out[written] = sig_val[0];
+                            hist_out[written] = diff - sig_val[0];
+                            written += 1;
+                        }
+                    }
+                    self.progress += 1;
+                }
+                Ok(written)
+            }
+        }
     }
 }
 

@@ -103,6 +103,7 @@ impl Indicator for Sma {
     }
 }
 
+#[derive(Clone)]
 struct SmaStream {
     period: usize,
     scale: Real,

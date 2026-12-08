@@ -108,6 +108,7 @@ fn run_bbi_batch(input: &[Real], periods: [usize; 4], output: &mut [Real]) -> us
     out_index
 }
 
+#[derive(Clone)]
 struct BbiStream {
     max_p: usize,
     scales: [Real; 4],

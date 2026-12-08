@@ -78,6 +78,7 @@ impl Ema {
     }
 }
 
+#[derive(Clone)]
 struct EmaStream {
     multiplier: Real,
     last: Option<Real>,

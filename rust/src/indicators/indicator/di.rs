@@ -153,6 +153,7 @@ fn directional_movement(
     }
 }
 
+#[derive(Clone)]
 struct DiStream {
     progress: usize,
     state: DirectionalIndexState,

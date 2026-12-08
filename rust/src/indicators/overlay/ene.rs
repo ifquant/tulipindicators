@@ -135,6 +135,7 @@ fn run_ene_batch(
     out_index
 }
 
+#[derive(Clone)]
 struct EneStream {
     period: usize,
     scale: Real,

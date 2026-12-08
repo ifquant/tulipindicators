@@ -63,6 +63,7 @@ impl Indicator for Tema {
     }
 }
 
+#[derive(Clone)]
 struct TemaStream {
     period: usize,
     progress: usize,

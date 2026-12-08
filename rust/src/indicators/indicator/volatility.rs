@@ -69,6 +69,7 @@ impl Indicator for Volatility {
     }
 }
 
+#[derive(Clone)]
 struct VolatilityStream {
     period: usize,
     progress: usize,

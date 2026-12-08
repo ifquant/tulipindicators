@@ -180,6 +180,7 @@ impl Indicator for MacdFix {
     }
 }
 
+#[derive(Clone)]
 struct MacdStream {
     metadata: &'static IndicatorMetadata,
     long_period: usize,

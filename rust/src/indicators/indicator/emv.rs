@@ -67,6 +67,7 @@ impl Indicator for Emv {
     }
 }
 
+#[derive(Clone)]
 struct EmvStream {
     progress: usize,
     last_midpoint: Option<Real>,

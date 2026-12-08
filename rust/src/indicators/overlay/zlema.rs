@@ -66,6 +66,7 @@ impl Indicator for Zlema {
     }
 }
 
+#[derive(Clone)]
 struct ZlemaStream {
     lag: usize,
     progress: usize,

@@ -4,7 +4,7 @@
 //! window has accumulated enough gains and losses.
 use crate::core::error::IndicatorError;
 use crate::core::indicator::{
-    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata,
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
 };
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{double_input, expect_option_count, parse_usize_option};
@@ -57,6 +57,108 @@ impl Indicator for Imi {
             period,
             &mut outputs[0][..output_len],
         ))
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        Ok(Some(Box::new(ImiStream::new(options)?)))
+    }
+}
+
+#[derive(Clone)]
+struct ImiStream {
+    period: usize,
+    deltas: Vec<Real>,
+    cursor: usize,
+    progress: usize,
+    upsum: Real,
+    downsum: Real,
+}
+
+impl ImiStream {
+    fn new(options: &[Real]) -> Result<Self, IndicatorError> {
+        let period = parse_period(options)?;
+        Ok(Self {
+            period,
+            deltas: vec![0.0; period],
+            cursor: 0,
+            progress: 0,
+            upsum: 0.0,
+            downsum: 0.0,
+        })
+    }
+}
+
+impl IndicatorStream for ImiStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (open, _) = double_input(METADATA.name, inputs)?;
+        let mut output = vec![0.0; open.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (open, close) = double_input(METADATA.name, inputs)?;
+        validate_output_slices(&METADATA, outputs, 1)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(open.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
+        for (&o, &c) in open.iter().zip(close.iter()) {
+            let delta = c - o;
+            if self.progress < self.period {
+                self.deltas[self.progress] = delta;
+                if delta > 0.0 {
+                    self.upsum += delta;
+                } else {
+                    self.downsum -= delta;
+                }
+                self.progress += 1;
+                if self.progress == self.period {
+                    out[written] = 100.0 * (self.upsum / (self.upsum + self.downsum));
+                    written += 1;
+                }
+            } else {
+                let removed = self.deltas[self.cursor];
+                self.deltas[self.cursor] = delta;
+                self.cursor = (self.cursor + 1) % self.period;
+                if delta > 0.0 {
+                    self.upsum += delta;
+                } else {
+                    self.downsum -= delta;
+                }
+                if removed > 0.0 {
+                    self.upsum -= removed;
+                } else {
+                    self.downsum += removed;
+                }
+                self.progress += 1;
+                out[written] = 100.0 * (self.upsum / (self.upsum + self.downsum));
+                written += 1;
+            }
+        }
+        Ok(written)
     }
 }
 

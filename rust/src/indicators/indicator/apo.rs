@@ -68,6 +68,7 @@ impl Indicator for Apo {
     }
 }
 
+#[derive(Clone)]
 struct ApoStream {
     progress: usize,
     short_ema: EmaState,

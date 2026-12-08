@@ -8,6 +8,9 @@ pub type Real = f64;
 /// Maximum number of input series accepted by any built-in indicator.
 pub const MAX_INDICATOR_INPUTS: usize = 4;
 
+/// Maximum number of output series emitted by any built-in indicator.
+pub const MAX_INDICATOR_OUTPUTS: usize = 4;
+
 /// Broad indicator family used in metadata and registry lookups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

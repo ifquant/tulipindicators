@@ -148,6 +148,7 @@ fn directional_movement(
     }
 }
 
+#[derive(Clone)]
 struct AdxStream {
     progress: usize,
     dm_state: DirectionalMovementState,

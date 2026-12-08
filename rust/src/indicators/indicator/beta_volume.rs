@@ -100,6 +100,7 @@ impl Indicator for Fi {
     }
 }
 
+#[derive(Clone)]
 struct CmfStream {
     progress: usize,
     ad_sum: RingSum,
@@ -176,6 +177,7 @@ impl IndicatorStream for CmfStream {
     }
 }
 
+#[derive(Clone)]
 struct FiStream {
     progress: usize,
     ema: EmaState,

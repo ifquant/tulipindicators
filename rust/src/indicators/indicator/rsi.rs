@@ -76,6 +76,7 @@ impl Indicator for Rsi {
     }
 }
 
+#[derive(Clone)]
 struct RsiStream {
     period: usize,
     progress: usize,

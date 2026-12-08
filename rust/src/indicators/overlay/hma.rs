@@ -145,6 +145,7 @@ impl Hma {
     }
 }
 
+#[derive(Clone)]
 struct HmaStream {
     progress: usize,
     short_wma: WmaState,

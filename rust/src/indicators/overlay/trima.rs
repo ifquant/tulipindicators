@@ -109,6 +109,7 @@ impl Indicator for Trima {
     }
 }
 
+#[derive(Clone)]
 struct TrimaStream {
     progress: usize,
     first_sum: RingSum,

@@ -82,6 +82,7 @@ impl Indicator for Dx {
     }
 }
 
+#[derive(Clone)]
 struct DxStream {
     progress: usize,
     state: DirectionalMovementState,

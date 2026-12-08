@@ -102,9 +102,83 @@ impl Indicator for Alma {
 
     fn create_stream(
         &self,
-        _options: &[Real],
+        options: &[Real],
     ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
-        Ok(None)
+        Ok(Some(Box::new(AlmaStream::new(options)?)))
+    }
+}
+
+#[derive(Clone)]
+struct AlmaStream {
+    period: usize,
+    weights: Vec<Real>,
+    ring: Vec<Real>,
+    cursor: usize,
+    progress: usize,
+}
+
+impl AlmaStream {
+    fn new(options: &[Real]) -> Result<Self, IndicatorError> {
+        let (period, weights) = alma_weights(options)?;
+        Ok(Self {
+            period,
+            weights,
+            ring: vec![0.0; period],
+            cursor: 0,
+            progress: 0,
+        })
+    }
+}
+
+impl IndicatorStream for AlmaStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &ALMA_METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let input = single_input(ALMA_METADATA.name, inputs)?;
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(ALMA_METADATA.name, inputs)?;
+        validate_output_slices(&ALMA_METADATA, outputs, 1)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&ALMA_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
+        for &sample in input {
+            self.ring[self.cursor] = sample;
+            self.cursor = (self.cursor + 1) % self.period;
+            self.progress += 1;
+            if self.progress >= self.period {
+                let mut sum = 0.0;
+                for (i, &weight) in self.weights.iter().enumerate() {
+                    let idx = (self.cursor + i) % self.period;
+                    sum += self.ring[idx] * weight;
+                }
+                out[written] = sum;
+                written += 1;
+            }
+        }
+        Ok(written)
     }
 }
 
@@ -205,6 +279,7 @@ impl Indicator for Mama {
     }
 }
 
+#[derive(Clone)]
 struct IkhtsStream {
     period: usize,
     progress: usize,
@@ -276,6 +351,7 @@ impl IndicatorStream for IkhtsStream {
     }
 }
 
+#[derive(Clone)]
 struct RmtaStream {
     period: usize,
     beta: Real,
@@ -284,6 +360,7 @@ struct RmtaStream {
     rmta: Option<Real>,
 }
 
+#[derive(Clone)]
 struct MamaStream {
     progress: usize,
     fastlimit: Real,

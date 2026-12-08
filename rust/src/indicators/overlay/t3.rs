@@ -4,7 +4,7 @@
 //! has fully warmed up.
 use crate::core::error::IndicatorError;
 use crate::core::indicator::{
-    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata,
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
 };
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{expect_option_count, parse_usize_option, single_input};
@@ -58,6 +58,200 @@ impl Indicator for T3 {
             vfactor,
             &mut outputs[0][..output_len],
         ))
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        Ok(Some(Box::new(T3Stream::new(options)?)))
+    }
+}
+
+#[derive(Clone)]
+struct T3Stream {
+    period: usize,
+    k: Real,
+    one_minus_k: Real,
+    c1: Real,
+    c2: Real,
+    c3: Real,
+    c4: Real,
+    stage: u8,
+    stage_count: usize,
+    temp: Real,
+    e1: Real,
+    e2: Real,
+    e3: Real,
+    e4: Real,
+    e5: Real,
+    e6: Real,
+    progress: usize,
+}
+
+impl T3Stream {
+    fn new(options: &[Real]) -> Result<Self, IndicatorError> {
+        let (period, vfactor) = parse_options(options)?;
+        let k = 2.0 / (period as Real + 1.0);
+        let one_minus_k = 1.0 - k;
+        let v2 = vfactor * vfactor;
+        let c1 = -(v2 * vfactor);
+        let c2 = 3.0 * (v2 - c1);
+        let c3 = -6.0 * v2 - 3.0 * (vfactor - c1);
+        let c4 = 1.0 + 3.0 * vfactor - c1 + 3.0 * v2;
+        Ok(Self {
+            period,
+            k,
+            one_minus_k,
+            c1,
+            c2,
+            c3,
+            c4,
+            stage: 0,
+            stage_count: 0,
+            temp: 0.0,
+            e1: 0.0,
+            e2: 0.0,
+            e3: 0.0,
+            e4: 0.0,
+            e5: 0.0,
+            e6: 0.0,
+            progress: 0,
+        })
+    }
+
+    #[inline]
+    fn current_value(&self) -> Real {
+        ((self.c1 * self.e6 + self.c2 * self.e5) + self.c3 * self.e4) + self.c4 * self.e3
+    }
+}
+
+impl IndicatorStream for T3Stream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let input = single_input(METADATA.name, inputs)?;
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(METADATA.name, inputs)?;
+        validate_output_slices(&METADATA, outputs, 1)?;
+        let lookback = 6 * (self.period - 1);
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&METADATA, outputs[0].len(), expected, 0)?;
+
+        let period_real = self.period as Real;
+        let out = &mut outputs[0];
+        let mut written = 0usize;
+        for &sample in input {
+            self.progress += 1;
+            match self.stage {
+                0 => {
+                    self.temp += sample;
+                    self.stage_count += 1;
+                    if self.stage_count == self.period {
+                        self.e1 = self.temp / period_real;
+                        self.temp = self.e1;
+                        self.stage = 1;
+                        self.stage_count = 0;
+                    }
+                }
+                1 => {
+                    self.e1 = self.k.mul_add(sample, self.one_minus_k * self.e1);
+                    self.temp += self.e1;
+                    self.stage_count += 1;
+                    if self.stage_count == self.period - 1 {
+                        self.e2 = self.temp / period_real;
+                        self.temp = self.e2;
+                        self.stage = 2;
+                        self.stage_count = 0;
+                    }
+                }
+                2 => {
+                    self.e1 = self.k.mul_add(sample, self.one_minus_k * self.e1);
+                    self.e2 = self.k.mul_add(self.e1, self.one_minus_k * self.e2);
+                    self.temp += self.e2;
+                    self.stage_count += 1;
+                    if self.stage_count == self.period - 1 {
+                        self.e3 = self.temp / period_real;
+                        self.temp = self.e3;
+                        self.stage = 3;
+                        self.stage_count = 0;
+                    }
+                }
+                3 => {
+                    self.e1 = self.k.mul_add(sample, self.one_minus_k * self.e1);
+                    self.e2 = self.k.mul_add(self.e1, self.one_minus_k * self.e2);
+                    self.e3 = self.k.mul_add(self.e2, self.one_minus_k * self.e3);
+                    self.temp += self.e3;
+                    self.stage_count += 1;
+                    if self.stage_count == self.period - 1 {
+                        self.e4 = self.temp / period_real;
+                        self.temp = self.e4;
+                        self.stage = 4;
+                        self.stage_count = 0;
+                    }
+                }
+                4 => {
+                    self.e1 = self.k.mul_add(sample, self.one_minus_k * self.e1);
+                    self.e2 = self.k.mul_add(self.e1, self.one_minus_k * self.e2);
+                    self.e3 = self.k.mul_add(self.e2, self.one_minus_k * self.e3);
+                    self.e4 = self.k.mul_add(self.e3, self.one_minus_k * self.e4);
+                    self.temp += self.e4;
+                    self.stage_count += 1;
+                    if self.stage_count == self.period - 1 {
+                        self.e5 = self.temp / period_real;
+                        self.temp = self.e5;
+                        self.stage = 5;
+                        self.stage_count = 0;
+                    }
+                }
+                5 => {
+                    self.e1 = self.k.mul_add(sample, self.one_minus_k * self.e1);
+                    self.e2 = self.k.mul_add(self.e1, self.one_minus_k * self.e2);
+                    self.e3 = self.k.mul_add(self.e2, self.one_minus_k * self.e3);
+                    self.e4 = self.k.mul_add(self.e3, self.one_minus_k * self.e4);
+                    self.e5 = self.k.mul_add(self.e4, self.one_minus_k * self.e5);
+                    self.temp += self.e5;
+                    self.stage_count += 1;
+                    if self.stage_count == self.period - 1 {
+                        self.e6 = self.temp / period_real;
+                        self.stage = 6;
+                        out[written] = self.current_value();
+                        written += 1;
+                    }
+                }
+                _ => {
+                    self.e1 = self.k.mul_add(sample, self.one_minus_k * self.e1);
+                    self.e2 = self.k.mul_add(self.e1, self.one_minus_k * self.e2);
+                    self.e3 = self.k.mul_add(self.e2, self.one_minus_k * self.e3);
+                    self.e4 = self.k.mul_add(self.e3, self.one_minus_k * self.e4);
+                    self.e5 = self.k.mul_add(self.e4, self.one_minus_k * self.e5);
+                    self.e6 = self.k.mul_add(self.e5, self.one_minus_k * self.e6);
+                    out[written] = self.current_value();
+                    written += 1;
+                }
+            }
+        }
+        Ok(written)
     }
 }
 

@@ -106,6 +106,7 @@ impl Kama {
     }
 }
 
+#[derive(Clone)]
 struct KamaStream {
     period: usize,
     progress: usize,

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::core::error::IndicatorError;
 use crate::core::indicator::{
-    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata,
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
 };
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{
@@ -89,6 +89,14 @@ impl Indicator for Ma {
         ensure_output_len(&MA_METADATA, outputs[0].len(), output_len, 0)?;
         run_ma_batch(input, period, ma_type, &mut outputs[0][..output_len])
     }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        let (period, ma_type) = parse_ma_options(MA_METADATA.name, options)?;
+        Ok(Some(create_ma_stream(period, ma_type)?))
+    }
 }
 
 impl Indicator for Mavp {
@@ -132,6 +140,238 @@ impl Indicator for Mavp {
             ma_type,
             &mut outputs[0][..output_len],
         )
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        Ok(Some(Box::new(MavpStream::new(options)?)))
+    }
+}
+
+pub(crate) fn create_ma_stream(
+    period: usize,
+    ma_type: TalibMaType,
+) -> Result<Box<dyn IndicatorStream>, IndicatorError> {
+    let inner = match ma_type {
+        TalibMaType::Sma => Sma.create_stream(&[period as Real])?,
+        TalibMaType::Ema => Ema.create_stream(&[period as Real])?,
+        TalibMaType::Wma => Wma.create_stream(&[period as Real])?,
+        TalibMaType::Dema => Dema.create_stream(&[period as Real])?,
+        TalibMaType::Tema => Tema.create_stream(&[period as Real])?,
+        TalibMaType::Trima => Trima.create_stream(&[period as Real])?,
+        TalibMaType::Kama => Kama.create_stream(&[period as Real])?,
+        TalibMaType::T3 => T3.create_stream(&[period as Real, 0.7])?,
+        TalibMaType::Mama => Mama.create_stream(&[0.5, 0.05])?,
+    }
+    .ok_or(IndicatorError::InternalInvariant {
+        indicator: MA_METADATA.name,
+        reason: "selected moving average does not provide a stream",
+    })?;
+    Ok(Box::new(MaStream {
+        inner,
+        is_mama: ma_type == TalibMaType::Mama,
+    }))
+}
+
+#[derive(Clone)]
+struct MaStream {
+    inner: Box<dyn IndicatorStream>,
+    is_mama: bool,
+}
+
+impl IndicatorStream for MaStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &MA_METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.inner.progress()
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let input = single_input(MA_METADATA.name, inputs)?;
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(MA_METADATA.name, inputs)?;
+        validate_output_slices(&MA_METADATA, outputs, 1)?;
+        if !self.is_mama {
+            return self.inner.feed_in_place(inputs, outputs);
+        }
+        let expected = self
+            .inner
+            .progress()
+            .saturating_add(input.len())
+            .saturating_sub(6)
+            .saturating_sub(self.inner.progress().saturating_sub(6));
+        ensure_output_len(&MA_METADATA, outputs[0].len(), expected, 0)?;
+        if expected <= 1 {
+            let mut fama = [0.0; 1];
+            let mut dst = [&mut outputs[0][..expected], &mut fama[..expected]];
+            self.inner.feed_in_place(inputs, &mut dst)
+        } else {
+            let mut fama = vec![0.0; expected];
+            let mut dst = [&mut outputs[0][..expected], fama.as_mut_slice()];
+            self.inner.feed_in_place(inputs, &mut dst)
+        }
+    }
+}
+
+#[derive(Clone)]
+enum MavpStreamBackend {
+    Sma {
+        prefix_ring: Vec<Real>,
+        running: Real,
+    },
+    Mama {
+        inner: Box<dyn IndicatorStream>,
+        latest: Real,
+    },
+    PerPeriod {
+        streams: Vec<Box<dyn IndicatorStream>>,
+        latest: Vec<Real>,
+    },
+}
+
+#[derive(Clone)]
+struct MavpStream {
+    min_period: usize,
+    max_period: usize,
+    lookback: usize,
+    progress: usize,
+    backend: MavpStreamBackend,
+}
+
+impl MavpStream {
+    fn new(options: &[Real]) -> Result<Self, IndicatorError> {
+        let (min_period, max_period, ma_type) = parse_mavp_options(options)?;
+        let lookback = ma_lookback(max_period, ma_type)?;
+        let backend = match ma_type {
+            TalibMaType::Sma => MavpStreamBackend::Sma {
+                prefix_ring: vec![0.0; max_period + 1],
+                running: 0.0,
+            },
+            TalibMaType::Mama => MavpStreamBackend::Mama {
+                inner: create_ma_stream(max_period, TalibMaType::Mama)?,
+                latest: 0.0,
+            },
+            _ => {
+                let count = max_period - min_period + 1;
+                let mut streams = Vec::with_capacity(count);
+                for period in min_period..=max_period {
+                    streams.push(create_ma_stream(period, ma_type)?);
+                }
+                MavpStreamBackend::PerPeriod {
+                    streams,
+                    latest: vec![0.0; count],
+                }
+            }
+        };
+        Ok(Self {
+            min_period,
+            max_period,
+            lookback,
+            progress: 0,
+            backend,
+        })
+    }
+}
+
+impl IndicatorStream for MavpStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &MAVP_METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (input, _) = double_input(MAVP_METADATA.name, inputs)?;
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (input, periods) = double_input(MAVP_METADATA.name, inputs)?;
+        validate_output_slices(&MAVP_METADATA, outputs, 1)?;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(self.lookback)
+            .saturating_sub(self.progress.saturating_sub(self.lookback));
+        ensure_output_len(&MAVP_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
+        match &mut self.backend {
+            MavpStreamBackend::Sma {
+                prefix_ring,
+                running,
+            } => {
+                let ring_len = prefix_ring.len();
+                for (&sample, &period_val) in input.iter().zip(periods.iter()) {
+                    *running += sample;
+                    let end = self.progress + 1;
+                    prefix_ring[end % ring_len] = *running;
+                    if self.progress >= self.lookback {
+                        let period = clamp_period(period_val, self.min_period, self.max_period)?;
+                        let sum =
+                            prefix_ring[end % ring_len] - prefix_ring[(end - period) % ring_len];
+                        out[written] = sum / period as Real;
+                        written += 1;
+                    }
+                    self.progress += 1;
+                }
+            }
+            MavpStreamBackend::Mama { inner, latest } => {
+                let mut tmp = [0.0; 1];
+                for (&sample, &period_val) in input.iter().zip(periods.iter()) {
+                    if inner.step(&[sample], &mut tmp)? {
+                        *latest = tmp[0];
+                    }
+                    if self.progress >= self.lookback {
+                        let _ = clamp_period(period_val, self.min_period, self.max_period)?;
+                        out[written] = *latest;
+                        written += 1;
+                    }
+                    self.progress += 1;
+                }
+            }
+            MavpStreamBackend::PerPeriod { streams, latest } => {
+                let mut tmp = [0.0; 1];
+                for (&sample, &period_val) in input.iter().zip(periods.iter()) {
+                    for (stream, slot) in streams.iter_mut().zip(latest.iter_mut()) {
+                        if stream.step(&[sample], &mut tmp)? {
+                            *slot = tmp[0];
+                        }
+                    }
+                    if self.progress >= self.lookback {
+                        let period = clamp_period(period_val, self.min_period, self.max_period)?;
+                        out[written] = latest[period - self.min_period];
+                        written += 1;
+                    }
+                    self.progress += 1;
+                }
+            }
+        }
+        Ok(written)
     }
 }
 

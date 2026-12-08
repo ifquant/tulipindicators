@@ -4,6 +4,7 @@ use crate::catalog;
 use crate::core::error::IndicatorError;
 use crate::core::types::{
     IndicatorCategory, InputSlot, OutputSpec, ParamSpec, Real, MAX_INDICATOR_INPUTS,
+    MAX_INDICATOR_OUTPUTS,
 };
 
 /// Static description of an indicator's public shape.
@@ -142,11 +143,32 @@ pub trait Indicator: Sync {
     }
 }
 
+/// Object-safe cloning helper for boxed [`IndicatorStream`] instances.
+pub trait IndicatorStreamClone {
+    /// Clone this stream into a freshly boxed trait object.
+    fn clone_box(&self) -> Box<dyn IndicatorStream>;
+}
+
+impl<T> IndicatorStreamClone for T
+where
+    T: 'static + IndicatorStream + Clone,
+{
+    fn clone_box(&self) -> Box<dyn IndicatorStream> {
+        Box::new(self.clone())
+    }
+}
+
+impl Clone for Box<dyn IndicatorStream> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
 /// Incremental indicator interface.
 ///
-/// Stream implementations consume aligned input columns and can return values one batch
-/// at a time without rebuilding the whole history.
-pub trait IndicatorStream {
+/// Stream implementations are `Send + Clone` so they can live inside multi-threaded
+/// compute hubs and clone cheaply for zero-drift forming-bar previews.
+pub trait IndicatorStream: IndicatorStreamClone + Send {
     /// Return static metadata for the stream implementation.
     fn metadata(&self) -> &'static IndicatorMetadata;
 
@@ -187,6 +209,78 @@ pub trait IndicatorStream {
             outputs[output_index][..values.len()].copy_from_slice(values);
         }
         Ok(computed.first().map_or(0, Vec::len))
+    }
+
+    /// Advance the stream by a single aligned input row without intermediate heap allocations.
+    ///
+    /// `inputs` must match `metadata().input_names.len()` and `out` must have at least
+    /// `metadata().output_names.len()` slots. Returns `Ok(true)` when a new output row
+    /// was written to `out[..output_count]`, or `Ok(false)` during warmup.
+    fn step(&mut self, inputs: &[Real], out: &mut [Real]) -> Result<bool, IndicatorError> {
+        let metadata = self.metadata();
+        let input_count = metadata.input_names.len();
+        if inputs.len() != input_count {
+            return Err(IndicatorError::WrongInputCount {
+                indicator: metadata.name,
+                expected: input_count,
+                actual: inputs.len(),
+            });
+        }
+        let output_count = metadata.output_names.len();
+        if out.len() < output_count {
+            return Err(IndicatorError::OutputTooSmall {
+                indicator: metadata.name,
+                output_index: 0,
+                expected: output_count,
+                actual: out.len(),
+            });
+        }
+
+        let mut input_slices: [&[Real]; MAX_INDICATOR_INPUTS] = [&[]; MAX_INDICATOR_INPUTS];
+        for (idx, value) in inputs.iter().enumerate() {
+            input_slices[idx] = std::slice::from_ref(value);
+        }
+
+        let produced = match output_count {
+            1 => {
+                let (o0, _) = out.split_at_mut(1);
+                self.feed_in_place(&input_slices[..input_count], &mut [o0])?
+            }
+            2 => {
+                let (o0, rest) = out.split_at_mut(1);
+                let (o1, _) = rest.split_at_mut(1);
+                self.feed_in_place(&input_slices[..input_count], &mut [o0, o1])?
+            }
+            3 => {
+                let (o0, rest) = out.split_at_mut(1);
+                let (o1, rest) = rest.split_at_mut(1);
+                let (o2, _) = rest.split_at_mut(1);
+                self.feed_in_place(&input_slices[..input_count], &mut [o0, o1, o2])?
+            }
+            4 => {
+                let (o0, rest) = out.split_at_mut(1);
+                let (o1, rest) = rest.split_at_mut(1);
+                let (o2, rest) = rest.split_at_mut(1);
+                let (o3, _) = rest.split_at_mut(1);
+                self.feed_in_place(&input_slices[..input_count], &mut [o0, o1, o2, o3])?
+            }
+            _ => {
+                let _ = MAX_INDICATOR_OUTPUTS;
+                return Err(IndicatorError::InternalInvariant {
+                    indicator: metadata.name,
+                    reason: "indicator output count exceeds MAX_INDICATOR_OUTPUTS",
+                });
+            }
+        };
+
+        match produced {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(IndicatorError::InternalInvariant {
+                indicator: metadata.name,
+                reason: "single-sample step produced more than one output row",
+            }),
+        }
     }
 }
 

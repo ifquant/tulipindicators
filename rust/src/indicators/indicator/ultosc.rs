@@ -65,6 +65,7 @@ impl Indicator for UltOsc {
     }
 }
 
+#[derive(Clone)]
 struct UltOscStream {
     progress: usize,
     previous_close: Option<Real>,

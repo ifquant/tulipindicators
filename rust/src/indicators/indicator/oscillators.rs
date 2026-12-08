@@ -423,6 +423,7 @@ fn run_md_batch(input: &[Real], period: usize, output: &mut [Real]) -> usize {
     output_len
 }
 
+#[derive(Clone)]
 struct CciStream {
     period: usize,
     progress: usize,
@@ -537,6 +538,7 @@ fn run_cci_batch(
 }
 
 // Stream state for the rolling-window oscillator variants.
+#[derive(Clone)]
 struct CmoStream {
     progress: usize,
     previous: Option<Real>,
@@ -676,6 +678,7 @@ fn run_cvi_batch(high: &[Real], low: &[Real], period: usize, output: &mut [Real]
     out_index
 }
 
+#[derive(Clone)]
 struct CviStream {
     period: usize,
     progress: usize,
@@ -733,6 +736,7 @@ impl IndicatorStream for CviStream {
     }
 }
 
+#[derive(Clone)]
 struct FisherStream {
     period: usize,
     progress: usize,
@@ -848,6 +852,7 @@ fn run_fisher_batch(
     fisher_out.len()
 }
 
+#[derive(Clone)]
 struct MdStream {
     period: usize,
     progress: usize,
@@ -934,6 +939,7 @@ fn run_qstick_batch(open: &[Real], close: &[Real], period: usize, output: &mut [
     out_index
 }
 
+#[derive(Clone)]
 struct MswStream {
     period: usize,
     progress: usize,
@@ -1051,6 +1057,7 @@ impl IndicatorStream for MswStream {
     }
 }
 
+#[derive(Clone)]
 struct QstickStream {
     period: usize,
     progress: usize,
@@ -1093,6 +1100,7 @@ impl IndicatorStream for QstickStream {
     }
 }
 
+#[derive(Clone)]
 struct LagRing {
     values: Vec<Real>,
     cursor: usize,

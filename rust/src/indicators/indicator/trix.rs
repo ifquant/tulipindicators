@@ -64,6 +64,7 @@ impl Indicator for Trix {
     }
 }
 
+#[derive(Clone)]
 struct TrixStream {
     period: usize,
     progress: usize,

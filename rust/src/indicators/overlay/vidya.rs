@@ -154,6 +154,7 @@ impl Vidya {
     }
 }
 
+#[derive(Clone)]
 struct VidyaStream {
     long_period: usize,
     alpha: Real,

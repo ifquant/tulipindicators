@@ -76,6 +76,7 @@ impl Indicator for WillR {
     }
 }
 
+#[derive(Clone)]
 struct WillRStream {
     period: usize,
     progress: usize,

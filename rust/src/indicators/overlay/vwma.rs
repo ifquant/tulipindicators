@@ -97,6 +97,7 @@ impl Indicator for Vwma {
     }
 }
 
+#[derive(Clone)]
 struct VwmaStream {
     progress: usize,
     weighted_sum: RingSum,

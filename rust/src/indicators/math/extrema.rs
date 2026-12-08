@@ -142,6 +142,7 @@ impl Indicator for MidPoint {
 }
 
 // Rolling midpoint uses the same monotonic-queue windowing as the batch path.
+#[derive(Clone)]
 struct MidPointStream {
     period: usize,
     progress: usize,
@@ -336,6 +337,7 @@ fn run_extrema_index(
     Ok(vec![output])
 }
 
+#[derive(Clone)]
 struct ExtremaStream {
     metadata: &'static IndicatorMetadata,
     period: usize,
@@ -369,6 +371,7 @@ impl IndicatorStream for ExtremaStream {
     }
 }
 
+#[derive(Clone)]
 struct ExtremaIndexStream {
     metadata: &'static IndicatorMetadata,
     period: usize,
@@ -460,6 +463,7 @@ fn run_minmaxindex_batch(
     out_index
 }
 
+#[derive(Clone)]
 struct MinMaxStream {
     period: usize,
     index: usize,
@@ -497,6 +501,7 @@ impl IndicatorStream for MinMaxStream {
     }
 }
 
+#[derive(Clone)]
 struct MinMaxIndexStream {
     period: usize,
     index: usize,

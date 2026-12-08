@@ -153,6 +153,7 @@ impl Indicator for EDecay {
     }
 }
 
+#[derive(Clone)]
 struct DecayStream {
     metadata: &'static IndicatorMetadata,
     scale: Real,
@@ -275,6 +276,7 @@ impl Indicator for Lag {
 }
 
 // Lag stores only the trailing samples required for the shift.
+#[derive(Clone)]
 struct LagStream {
     period: usize,
     buffer: Vec<Real>,

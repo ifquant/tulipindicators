@@ -89,6 +89,7 @@ impl Indicator for CrossAny {
     }
 }
 
+#[derive(Clone)]
 struct CrossAnyStream {
     previous: Option<(Real, Real)>,
     progress: usize,
@@ -213,6 +214,7 @@ fn run_crossover_batch(left: &[Real], right: &[Real], output: &mut [Real]) -> us
     output_len
 }
 
+#[derive(Clone)]
 struct CrossoverStream {
     previous: Option<(Real, Real)>,
     progress: usize,

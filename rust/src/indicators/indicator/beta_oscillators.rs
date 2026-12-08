@@ -143,6 +143,7 @@ impl Indicator for Smi {
     }
 }
 
+#[derive(Clone)]
 struct PoscStream {
     progress: usize,
     regression: SlidingRegressionState,
@@ -235,6 +236,7 @@ impl IndicatorStream for PoscStream {
     }
 }
 
+#[derive(Clone)]
 struct RviStream {
     progress: usize,
     regression: SlidingRegressionState,
@@ -328,6 +330,7 @@ impl IndicatorStream for RviStream {
     }
 }
 
+#[derive(Clone)]
 struct SmiStream {
     q_period: usize,
     progress: usize,

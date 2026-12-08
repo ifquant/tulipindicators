@@ -67,6 +67,7 @@ impl Indicator for Vhf {
     }
 }
 
+#[derive(Clone)]
 struct VhfStream {
     period: usize,
     progress: usize,

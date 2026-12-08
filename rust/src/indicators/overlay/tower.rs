@@ -130,6 +130,7 @@ fn run_tower_batch(
     out_index
 }
 
+#[derive(Clone)]
 struct TowerStream {
     reversal_bars: usize,
     progress: usize,

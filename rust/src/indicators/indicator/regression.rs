@@ -458,6 +458,7 @@ fn run_fosc_batch(input: &[Real], period: usize, output: &mut [Real]) -> usize {
 
 // The regression helpers below reuse the same running sums and projection
 // modes for every output shape.
+#[derive(Clone, Copy)]
 enum RegressionProjection {
     ValueAt(Real),
     Slope,
@@ -553,6 +554,7 @@ fn run_linearregangle_batch(input: &[Real], period: usize, output: &mut [Real]) 
     out_index
 }
 
+#[derive(Clone)]
 struct RegressionProjectionStream {
     metadata: &'static IndicatorMetadata,
     progress: usize,
@@ -603,6 +605,7 @@ impl IndicatorStream for RegressionProjectionStream {
     }
 }
 
+#[derive(Clone)]
 struct FoscStream {
     period: usize,
     progress: usize,

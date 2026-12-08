@@ -71,6 +71,7 @@ impl Indicator for StdErr {
     }
 }
 
+#[derive(Clone)]
 struct StdErrStream {
     progress: usize,
     period: usize,

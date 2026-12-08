@@ -73,6 +73,7 @@ impl Indicator for Roc {
     }
 }
 
+#[derive(Clone)]
 struct RocStream {
     period: usize,
     buffer: Vec<Real>,

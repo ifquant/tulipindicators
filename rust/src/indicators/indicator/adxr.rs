@@ -153,6 +153,7 @@ impl Indicator for Adxr {
     }
 }
 
+#[derive(Clone)]
 struct AdxrStream {
     progress: usize,
     period: usize,

@@ -54,6 +54,7 @@ impl Indicator for Tsi {
     }
 }
 
+#[derive(Clone)]
 struct TsiStream {
     progress: usize,
     y_mul: Real,

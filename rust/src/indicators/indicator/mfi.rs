@@ -70,6 +70,7 @@ impl Indicator for Mfi {
     }
 }
 
+#[derive(Clone)]
 struct MfiStream {
     progress: usize,
     previous_typ: Option<Real>,

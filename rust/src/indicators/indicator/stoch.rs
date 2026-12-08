@@ -172,6 +172,7 @@ fn run_stoch_batch(
     out_index
 }
 
+#[derive(Clone)]
 struct StochStream {
     k_period: usize,
     k_slow: usize,

@@ -703,6 +703,7 @@ impl Indicator for Wad {
 }
 
 // Stream adapters below mirror the same per-sample shapes as the batch paths.
+#[derive(Clone)]
 struct AdStream {
     progress: usize,
     sum: Real,
@@ -749,6 +750,7 @@ impl IndicatorStream for AdStream {
     }
 }
 
+#[derive(Clone)]
 struct AdOscStream {
     long_period: usize,
     progress: usize,
@@ -870,6 +872,7 @@ fn run_adosc_batch(
     out_index
 }
 
+#[derive(Clone)]
 struct BopStream {
     progress: usize,
 }
@@ -909,6 +912,7 @@ impl IndicatorStream for BopStream {
     }
 }
 
+#[derive(Clone)]
 struct MarketFiStream {
     progress: usize,
 }
@@ -942,6 +946,7 @@ impl IndicatorStream for MarketFiStream {
     }
 }
 
+#[derive(Clone)]
 struct NviStream {
     progress: usize,
     previous_close: Option<Real>,
@@ -992,6 +997,7 @@ impl IndicatorStream for NviStream {
     }
 }
 
+#[derive(Clone)]
 struct ObvStream {
     progress: usize,
     previous_close: Option<Real>,
@@ -1039,6 +1045,7 @@ impl IndicatorStream for ObvStream {
     }
 }
 
+#[derive(Clone)]
 struct PviStream {
     progress: usize,
     previous_close: Option<Real>,
@@ -1090,6 +1097,7 @@ impl IndicatorStream for PviStream {
     }
 }
 
+#[derive(Clone)]
 struct TrStream {
     progress: usize,
     previous_close: Option<Real>,
@@ -1131,6 +1139,7 @@ impl IndicatorStream for TrStream {
     }
 }
 
+#[derive(Clone)]
 struct VoscStream {
     short_period: usize,
     long_period: usize,
@@ -1182,6 +1191,7 @@ impl IndicatorStream for VoscStream {
     }
 }
 
+#[derive(Clone)]
 struct WadStream {
     progress: usize,
     previous_close: Option<Real>,

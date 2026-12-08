@@ -84,6 +84,7 @@ impl Indicator for Wilders {
     }
 }
 
+#[derive(Clone)]
 struct WildersStream {
     progress: usize,
     period: usize,

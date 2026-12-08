@@ -177,6 +177,7 @@ fn directional_movement(
     }
 }
 
+#[derive(Clone)]
 struct DmStream {
     progress: usize,
     state: DirectionalMovementState,

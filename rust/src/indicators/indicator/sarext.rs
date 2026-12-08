@@ -4,7 +4,7 @@
 //! single-output indicator contract as ordinary PSAR.
 use crate::core::error::IndicatorError;
 use crate::core::indicator::{
-    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata,
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
 };
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{double_input, expect_option_count};
@@ -79,6 +79,230 @@ impl Indicator for Sarext {
             parsed,
             &mut outputs[0][..output_len],
         ))
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        Ok(Some(Box::new(SarextStream::new(options)?)))
+    }
+}
+
+#[derive(Clone)]
+struct SarextStream {
+    options: SarextOptions,
+    progress: usize,
+    first_high: Real,
+    first_low: Real,
+    is_long: bool,
+    new_high: Real,
+    new_low: Real,
+    af_long: Real,
+    af_short: Real,
+    ep: Real,
+    sar: Real,
+}
+
+impl SarextStream {
+    fn new(options: &[Real]) -> Result<Self, IndicatorError> {
+        let mut parsed = parse_options(options)?;
+        if parsed.acceleration_init_long > parsed.acceleration_max_long {
+            parsed.acceleration_init_long = parsed.acceleration_max_long;
+        }
+        if parsed.acceleration_long > parsed.acceleration_max_long {
+            parsed.acceleration_long = parsed.acceleration_max_long;
+        }
+        if parsed.acceleration_init_short > parsed.acceleration_max_short {
+            parsed.acceleration_init_short = parsed.acceleration_max_short;
+        }
+        if parsed.acceleration_short > parsed.acceleration_max_short {
+            parsed.acceleration_short = parsed.acceleration_max_short;
+        }
+        Ok(Self {
+            options: parsed,
+            progress: 0,
+            first_high: 0.0,
+            first_low: 0.0,
+            is_long: true,
+            new_high: 0.0,
+            new_low: 0.0,
+            af_long: parsed.acceleration_init_long,
+            af_short: parsed.acceleration_init_short,
+            ep: 0.0,
+            sar: 0.0,
+        })
+    }
+
+    fn step_active(&mut self, h: Real, l: Real) -> Real {
+        let prev_high = self.new_high;
+        let prev_low = self.new_low;
+        self.new_high = h;
+        self.new_low = l;
+
+        if self.is_long {
+            if self.new_low <= self.sar {
+                self.is_long = false;
+                self.sar = self.ep;
+
+                if self.sar < prev_high {
+                    self.sar = prev_high;
+                }
+                if self.sar < self.new_high {
+                    self.sar = self.new_high;
+                }
+
+                if self.options.offset_on_reverse != 0.0 {
+                    self.sar += self.sar * self.options.offset_on_reverse;
+                }
+                let out = -self.sar;
+
+                self.af_short = self.options.acceleration_init_short;
+                self.ep = self.new_low;
+                self.sar = (self.ep - self.sar).mul_add(self.af_short, self.sar);
+                if self.sar < prev_high {
+                    self.sar = prev_high;
+                }
+                if self.sar < self.new_high {
+                    self.sar = self.new_high;
+                }
+                out
+            } else {
+                let out = self.sar;
+
+                if self.new_high > self.ep {
+                    self.ep = self.new_high;
+                    self.af_long = (self.af_long + self.options.acceleration_long)
+                        .min(self.options.acceleration_max_long);
+                }
+
+                self.sar = (self.ep - self.sar).mul_add(self.af_long, self.sar);
+                if self.sar > prev_low {
+                    self.sar = prev_low;
+                }
+                if self.sar > self.new_low {
+                    self.sar = self.new_low;
+                }
+                out
+            }
+        } else if self.new_high >= self.sar {
+            self.is_long = true;
+            self.sar = self.ep;
+
+            if self.sar > prev_low {
+                self.sar = prev_low;
+            }
+            if self.sar > self.new_low {
+                self.sar = self.new_low;
+            }
+
+            if self.options.offset_on_reverse != 0.0 {
+                self.sar -= self.sar * self.options.offset_on_reverse;
+            }
+            let out = self.sar;
+
+            self.af_long = self.options.acceleration_init_long;
+            self.ep = self.new_high;
+            self.sar = (self.ep - self.sar).mul_add(self.af_long, self.sar);
+            if self.sar > prev_low {
+                self.sar = prev_low;
+            }
+            if self.sar > self.new_low {
+                self.sar = self.new_low;
+            }
+            out
+        } else {
+            let out = -self.sar;
+
+            if self.new_low < self.ep {
+                self.ep = self.new_low;
+                self.af_short = (self.af_short + self.options.acceleration_short)
+                    .min(self.options.acceleration_max_short);
+            }
+
+            self.sar = (self.ep - self.sar).mul_add(self.af_short, self.sar);
+            if self.sar < prev_high {
+                self.sar = prev_high;
+            }
+            if self.sar < self.new_high {
+                self.sar = self.new_high;
+            }
+            out
+        }
+    }
+}
+
+impl IndicatorStream for SarextStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (high, _) = double_input(METADATA.name, inputs)?;
+        let mut output = vec![0.0; high.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (high, low) = double_input(METADATA.name, inputs)?;
+        validate_output_slices(&METADATA, outputs, 1)?;
+        let expected = self
+            .progress
+            .saturating_add(high.len())
+            .saturating_sub(1)
+            .saturating_sub(self.progress.saturating_sub(1));
+        ensure_output_len(&METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
+        for (&h, &l) in high.iter().zip(low.iter()) {
+            if self.progress == 0 {
+                self.first_high = h;
+                self.first_low = l;
+                self.progress = 1;
+                continue;
+            }
+            if self.progress == 1 {
+                self.is_long = if self.options.start_value == 0.0 {
+                    let up_move = h - self.first_high;
+                    let down_move = self.first_low - l;
+                    !(down_move > up_move && down_move > 0.0)
+                } else {
+                    self.options.start_value > 0.0
+                };
+                if self.options.start_value == 0.0 {
+                    if self.is_long {
+                        self.ep = h;
+                        self.sar = self.first_low;
+                    } else {
+                        self.ep = l;
+                        self.sar = self.first_high;
+                    }
+                } else if self.options.start_value > 0.0 {
+                    self.ep = h;
+                    self.sar = self.options.start_value;
+                } else {
+                    self.ep = l;
+                    self.sar = self.options.start_value.abs();
+                }
+                self.new_high = h;
+                self.new_low = l;
+            }
+            out[written] = self.step_active(h, l);
+            written += 1;
+            self.progress += 1;
+        }
+        Ok(written)
     }
 }
 

@@ -79,6 +79,7 @@ impl Indicator for Mom {
     }
 }
 
+#[derive(Clone)]
 struct MomStream {
     period: usize,
     buffer: Vec<Real>,

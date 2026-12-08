@@ -69,6 +69,7 @@ impl Indicator for Mass {
     }
 }
 
+#[derive(Clone)]
 struct MassStream {
     period: usize,
     progress: usize,

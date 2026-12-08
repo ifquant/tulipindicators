@@ -5,7 +5,7 @@
 
 use crate::core::error::IndicatorError;
 use crate::core::indicator::{
-    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata,
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
 };
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{expect_option_count, single_input};
@@ -179,11 +179,13 @@ impl PriceWmaState {
     }
 }
 
+#[derive(Clone, Copy)]
 enum ShortHtKind {
     DcPeriod,
     Phasor,
 }
 
+#[derive(Clone, Copy)]
 enum LongHtKind {
     DcPhase,
     Sine,
@@ -226,6 +228,14 @@ impl Indicator for HtDcPeriod {
             &mut outputs[0][..output_len],
             None,
         ))
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        expect_option_count(HT_DCPERIOD_METADATA.name, options, 0)?;
+        Ok(Some(Box::new(ShortHtStream::new(ShortHtKind::DcPeriod))))
     }
 }
 
@@ -275,6 +285,14 @@ impl Indicator for HtPhasor {
             Some(&mut quadrature[0][..output_len]),
         ))
     }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        expect_option_count(HT_PHASOR_METADATA.name, options, 0)?;
+        Ok(Some(Box::new(ShortHtStream::new(ShortHtKind::Phasor))))
+    }
 }
 
 impl Indicator for HtDcPhase {
@@ -313,6 +331,14 @@ impl Indicator for HtDcPhase {
             &mut outputs[0][..output_len],
             None,
         ))
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        expect_option_count(HT_DCPHASE_METADATA.name, options, 0)?;
+        Ok(Some(Box::new(LongHtStream::new(LongHtKind::DcPhase))))
     }
 }
 
@@ -357,6 +383,14 @@ impl Indicator for HtSine {
             Some(&mut lead_sine[0][..output_len]),
         ))
     }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        expect_option_count(HT_SINE_METADATA.name, options, 0)?;
+        Ok(Some(Box::new(LongHtStream::new(LongHtKind::Sine))))
+    }
 }
 
 impl Indicator for HtTrendline {
@@ -390,6 +424,14 @@ impl Indicator for HtTrendline {
         validate_output_slices(&HT_TRENDLINE_METADATA, outputs, 1)?;
         ensure_output_len(&HT_TRENDLINE_METADATA, outputs[0].len(), output_len, 0)?;
         Ok(run_ht_trendline_batch(input, &mut outputs[0][..output_len]))
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        expect_option_count(HT_TRENDLINE_METADATA.name, options, 0)?;
+        Ok(Some(Box::new(HtTrendlineStream::new())))
     }
 }
 
@@ -429,6 +471,14 @@ impl Indicator for HtTrendMode {
             &mut outputs[0][..output_len],
             None,
         ))
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        expect_option_count(HT_TRENDMODE_METADATA.name, options, 0)?;
+        Ok(Some(Box::new(LongHtStream::new(LongHtKind::TrendMode))))
     }
 }
 
@@ -899,4 +949,816 @@ fn run_ht_trendline_batch(input: &[Real], output: &mut [Real]) -> usize {
     }
 
     out_idx
+}
+
+const RAW_RING_SIZE: usize = 52;
+const PREFIX_RING_SIZE: usize = 52;
+
+#[derive(Clone, Copy)]
+struct StreamingPriceWma {
+    lag: [Real; 3],
+    lag_cursor: usize,
+    filled: usize,
+    period_wma_sub: Real,
+    period_wma_sum: Real,
+    trailing_wma_value: Real,
+}
+
+impl StreamingPriceWma {
+    fn new() -> Self {
+        Self {
+            lag: [0.0; 3],
+            lag_cursor: 0,
+            filled: 0,
+            period_wma_sub: 0.0,
+            period_wma_sum: 0.0,
+            trailing_wma_value: 0.0,
+        }
+    }
+
+    fn step(&mut self, sample: Real) -> Option<Real> {
+        if self.filled < 3 {
+            self.lag[self.filled] = sample;
+            self.filled += 1;
+            if self.filled == 3 {
+                self.period_wma_sub = self.lag[0] + self.lag[1] + self.lag[2];
+                self.period_wma_sum = self.lag[0] + self.lag[1] * 2.0 + self.lag[2] * 3.0;
+                self.trailing_wma_value = 0.0;
+                self.lag_cursor = 0;
+            }
+            return None;
+        }
+
+        self.period_wma_sub += sample;
+        self.period_wma_sub -= self.trailing_wma_value;
+        self.period_wma_sum += sample * 4.0;
+        self.trailing_wma_value = self.lag[self.lag_cursor];
+        self.lag[self.lag_cursor] = sample;
+        self.lag_cursor = (self.lag_cursor + 1) % 3;
+        let smoothed = self.period_wma_sum * 0.1;
+        self.period_wma_sum -= self.period_wma_sub;
+        Some(smoothed)
+    }
+}
+
+#[derive(Clone)]
+struct ShortHtStream {
+    kind: ShortHtKind,
+    progress: usize,
+    rad2deg: Real,
+    price_wma: StreamingPriceWma,
+    hilbert_idx: usize,
+    detrender: HilbertHistory,
+    q1: HilbertHistory,
+    ji: HilbertHistory,
+    jq: HilbertHistory,
+    period: Real,
+    smooth_period: Real,
+    prev_q2: Real,
+    prev_i2: Real,
+    re: Real,
+    im: Real,
+    i1_odd_prev2: Real,
+    i1_odd_prev3: Real,
+    i1_even_prev2: Real,
+    i1_even_prev3: Real,
+}
+
+impl ShortHtStream {
+    fn new(kind: ShortHtKind) -> Self {
+        Self {
+            kind,
+            progress: 0,
+            rad2deg: 180.0 / (4.0 * Real::atan(1.0)),
+            price_wma: StreamingPriceWma::new(),
+            hilbert_idx: 0,
+            detrender: HilbertHistory::new(),
+            q1: HilbertHistory::new(),
+            ji: HilbertHistory::new(),
+            jq: HilbertHistory::new(),
+            period: 0.0,
+            smooth_period: 0.0,
+            prev_q2: 0.0,
+            prev_i2: 0.0,
+            re: 0.0,
+            im: 0.0,
+            i1_odd_prev2: 0.0,
+            i1_odd_prev3: 0.0,
+            i1_even_prev2: 0.0,
+            i1_even_prev3: 0.0,
+        }
+    }
+}
+
+impl IndicatorStream for ShortHtStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        match self.kind {
+            ShortHtKind::DcPeriod => &HT_DCPERIOD_METADATA,
+            ShortHtKind::Phasor => &HT_PHASOR_METADATA,
+        }
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let meta = self.metadata();
+        let input = single_input(meta.name, inputs)?;
+        match self.kind {
+            ShortHtKind::DcPeriod => {
+                let mut out0 = vec![0.0; input.len()];
+                let written = self.feed_in_place(inputs, &mut [out0.as_mut_slice()])?;
+                out0.truncate(written);
+                Ok(vec![out0])
+            }
+            ShortHtKind::Phasor => {
+                let mut out0 = vec![0.0; input.len()];
+                let mut out1 = vec![0.0; input.len()];
+                let written =
+                    self.feed_in_place(inputs, &mut [out0.as_mut_slice(), out1.as_mut_slice()])?;
+                out0.truncate(written);
+                out1.truncate(written);
+                Ok(vec![out0, out1])
+            }
+        }
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let meta = self.metadata();
+        let input = single_input(meta.name, inputs)?;
+        let expected_outputs = meta.output_names.len();
+        validate_output_slices(meta, outputs, expected_outputs)?;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(SHORT_LOOKBACK)
+            .saturating_sub(self.progress.saturating_sub(SHORT_LOOKBACK));
+        for (idx, slice) in outputs.iter().enumerate() {
+            ensure_output_len(meta, slice.len(), expected, idx)?;
+        }
+
+        let mut written = 0usize;
+        for &sample in input {
+            let today = self.progress;
+            let smoothed_opt = self.price_wma.step(sample);
+            if today < 12 {
+                self.progress += 1;
+                continue;
+            }
+            let smoothed = smoothed_opt.expect("price_wma should be initialized by bar 12");
+            let adjusted_prev_period = 0.075 * self.period + 0.54;
+            let odd_bar = !today.is_multiple_of(2);
+
+            if !odd_bar {
+                let detrender_value =
+                    self.detrender
+                        .step(false, self.hilbert_idx, smoothed, adjusted_prev_period);
+                let q1_value = self.q1.step(
+                    false,
+                    self.hilbert_idx,
+                    detrender_value,
+                    adjusted_prev_period,
+                );
+                if matches!(self.kind, ShortHtKind::Phasor) && today >= SHORT_LOOKBACK {
+                    outputs[0][written] = self.i1_even_prev3;
+                    outputs[1][written] = q1_value;
+                    written += 1;
+                }
+                let ji_value = self.ji.step(
+                    false,
+                    self.hilbert_idx,
+                    self.i1_even_prev3,
+                    adjusted_prev_period,
+                );
+                let jq_value =
+                    self.jq
+                        .step(false, self.hilbert_idx, q1_value, adjusted_prev_period);
+                self.hilbert_idx = (self.hilbert_idx + 1) % 3;
+
+                let q2 = 0.2 * (q1_value + ji_value) + 0.8 * self.prev_q2;
+                let i2 = 0.2 * (self.i1_even_prev3 - jq_value) + 0.8 * self.prev_i2;
+
+                self.i1_odd_prev3 = self.i1_odd_prev2;
+                self.i1_odd_prev2 = detrender_value;
+
+                self.re = 0.2 * ((i2 * self.prev_i2) + (q2 * self.prev_q2)) + 0.8 * self.re;
+                self.im = 0.2 * ((i2 * self.prev_q2) - (q2 * self.prev_i2)) + 0.8 * self.im;
+                self.prev_q2 = q2;
+                self.prev_i2 = i2;
+            } else {
+                let detrender_value =
+                    self.detrender
+                        .step(true, self.hilbert_idx, smoothed, adjusted_prev_period);
+                let q1_value = self.q1.step(
+                    true,
+                    self.hilbert_idx,
+                    detrender_value,
+                    adjusted_prev_period,
+                );
+                if matches!(self.kind, ShortHtKind::Phasor) && today >= SHORT_LOOKBACK {
+                    outputs[0][written] = self.i1_odd_prev3;
+                    outputs[1][written] = q1_value;
+                    written += 1;
+                }
+                let ji_value = self.ji.step(
+                    true,
+                    self.hilbert_idx,
+                    self.i1_odd_prev3,
+                    adjusted_prev_period,
+                );
+                let jq_value = self
+                    .jq
+                    .step(true, self.hilbert_idx, q1_value, adjusted_prev_period);
+
+                let q2 = 0.2 * (q1_value + ji_value) + 0.8 * self.prev_q2;
+                let i2 = 0.2 * (self.i1_odd_prev3 - jq_value) + 0.8 * self.prev_i2;
+
+                self.i1_even_prev3 = self.i1_even_prev2;
+                self.i1_even_prev2 = detrender_value;
+
+                self.re = 0.2 * ((i2 * self.prev_i2) + (q2 * self.prev_q2)) + 0.8 * self.re;
+                self.im = 0.2 * ((i2 * self.prev_q2) - (q2 * self.prev_i2)) + 0.8 * self.im;
+                self.prev_q2 = q2;
+                self.prev_i2 = i2;
+            }
+
+            let previous_period = self.period;
+            if self.im != 0.0 && self.re != 0.0 {
+                self.period = 360.0 / (Real::atan(self.im / self.re) * self.rad2deg);
+            }
+            let upper = 1.5 * previous_period;
+            if self.period > upper {
+                self.period = upper;
+            }
+            let lower = 0.67 * previous_period;
+            if self.period < lower {
+                self.period = lower;
+            }
+            self.period = self.period.clamp(6.0, 50.0);
+            self.period = 0.2 * self.period + 0.8 * previous_period;
+
+            if matches!(self.kind, ShortHtKind::DcPeriod) {
+                self.smooth_period = self
+                    .smooth_period
+                    .mul_add(0.67 as Real, (0.33 as Real) * self.period);
+                if today >= SHORT_LOOKBACK {
+                    outputs[0][written] = self.smooth_period;
+                    written += 1;
+                }
+            }
+
+            self.progress += 1;
+        }
+
+        Ok(written)
+    }
+}
+
+#[derive(Clone)]
+struct LongHtStream {
+    kind: LongHtKind,
+    progress: usize,
+    rad2deg: Real,
+    deg2rad: Real,
+    const_deg2rad_by_360: Real,
+    price_wma: StreamingPriceWma,
+    hilbert_idx: usize,
+    detrender: HilbertHistory,
+    q1: HilbertHistory,
+    ji: HilbertHistory,
+    jq: HilbertHistory,
+    period: Real,
+    smooth_period: Real,
+    prev_q2: Real,
+    prev_i2: Real,
+    re: Real,
+    im: Real,
+    i1_odd_prev2: Real,
+    i1_odd_prev3: Real,
+    i1_even_prev2: Real,
+    i1_even_prev3: Real,
+    smooth_price: [Real; SMOOTH_PRICE_SIZE],
+    smooth_price_idx: usize,
+    raw_ring: [Real; RAW_RING_SIZE],
+    dc_phase: Real,
+    prev_dc_phase: Real,
+    i_trend1: Real,
+    i_trend2: Real,
+    i_trend3: Real,
+    days_in_trend: i32,
+    sine: Real,
+    lead_sine: Real,
+}
+
+impl LongHtStream {
+    fn new(kind: LongHtKind) -> Self {
+        let temp_real = Real::atan(1.0);
+        let rad2deg = 45.0 / temp_real;
+        Self {
+            kind,
+            progress: 0,
+            rad2deg,
+            deg2rad: 1.0 / rad2deg,
+            const_deg2rad_by_360: temp_real * 8.0,
+            price_wma: StreamingPriceWma::new(),
+            hilbert_idx: 0,
+            detrender: HilbertHistory::new(),
+            q1: HilbertHistory::new(),
+            ji: HilbertHistory::new(),
+            jq: HilbertHistory::new(),
+            period: 0.0,
+            smooth_period: 0.0,
+            prev_q2: 0.0,
+            prev_i2: 0.0,
+            re: 0.0,
+            im: 0.0,
+            i1_odd_prev2: 0.0,
+            i1_odd_prev3: 0.0,
+            i1_even_prev2: 0.0,
+            i1_even_prev3: 0.0,
+            smooth_price: [0.0; SMOOTH_PRICE_SIZE],
+            smooth_price_idx: 0,
+            raw_ring: [0.0; RAW_RING_SIZE],
+            dc_phase: 0.0,
+            prev_dc_phase: 0.0,
+            i_trend1: 0.0,
+            i_trend2: 0.0,
+            i_trend3: 0.0,
+            days_in_trend: 0,
+            sine: 0.0,
+            lead_sine: 0.0,
+        }
+    }
+}
+
+impl IndicatorStream for LongHtStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        match self.kind {
+            LongHtKind::DcPhase => &HT_DCPHASE_METADATA,
+            LongHtKind::Sine => &HT_SINE_METADATA,
+            LongHtKind::TrendMode => &HT_TRENDMODE_METADATA,
+        }
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let meta = self.metadata();
+        let input = single_input(meta.name, inputs)?;
+        match self.kind {
+            LongHtKind::Sine => {
+                let mut out0 = vec![0.0; input.len()];
+                let mut out1 = vec![0.0; input.len()];
+                let written =
+                    self.feed_in_place(inputs, &mut [out0.as_mut_slice(), out1.as_mut_slice()])?;
+                out0.truncate(written);
+                out1.truncate(written);
+                Ok(vec![out0, out1])
+            }
+            LongHtKind::DcPhase | LongHtKind::TrendMode => {
+                let mut out0 = vec![0.0; input.len()];
+                let written = self.feed_in_place(inputs, &mut [out0.as_mut_slice()])?;
+                out0.truncate(written);
+                Ok(vec![out0])
+            }
+        }
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let meta = self.metadata();
+        let input = single_input(meta.name, inputs)?;
+        let expected_outputs = meta.output_names.len();
+        validate_output_slices(meta, outputs, expected_outputs)?;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(LONG_LOOKBACK)
+            .saturating_sub(self.progress.saturating_sub(LONG_LOOKBACK));
+        for (idx, slice) in outputs.iter().enumerate() {
+            ensure_output_len(meta, slice.len(), expected, idx)?;
+        }
+
+        let mut written = 0usize;
+        for &sample in input {
+            let today = self.progress;
+            self.raw_ring[today % RAW_RING_SIZE] = sample;
+            let smoothed_opt = self.price_wma.step(sample);
+            if today < 37 {
+                self.progress += 1;
+                continue;
+            }
+            let smoothed = smoothed_opt.expect("price_wma should be initialized by bar 37");
+            let adjusted_prev_period = 0.075 * self.period + 0.54;
+            self.smooth_price[self.smooth_price_idx] = smoothed;
+            let odd_bar = !today.is_multiple_of(2);
+
+            if !odd_bar {
+                let detrender_value =
+                    self.detrender
+                        .step(false, self.hilbert_idx, smoothed, adjusted_prev_period);
+                let q1_value = self.q1.step(
+                    false,
+                    self.hilbert_idx,
+                    detrender_value,
+                    adjusted_prev_period,
+                );
+                let ji_value = self.ji.step(
+                    false,
+                    self.hilbert_idx,
+                    self.i1_even_prev3,
+                    adjusted_prev_period,
+                );
+                let jq_value =
+                    self.jq
+                        .step(false, self.hilbert_idx, q1_value, adjusted_prev_period);
+                self.hilbert_idx = (self.hilbert_idx + 1) % 3;
+
+                let q2 = 0.2 * (q1_value + ji_value) + 0.8 * self.prev_q2;
+                let i2 = 0.2 * (self.i1_even_prev3 - jq_value) + 0.8 * self.prev_i2;
+
+                self.i1_odd_prev3 = self.i1_odd_prev2;
+                self.i1_odd_prev2 = detrender_value;
+
+                self.re = 0.2 * ((i2 * self.prev_i2) + (q2 * self.prev_q2)) + 0.8 * self.re;
+                self.im = 0.2 * ((i2 * self.prev_q2) - (q2 * self.prev_i2)) + 0.8 * self.im;
+                self.prev_q2 = q2;
+                self.prev_i2 = i2;
+            } else {
+                let detrender_value =
+                    self.detrender
+                        .step(true, self.hilbert_idx, smoothed, adjusted_prev_period);
+                let q1_value = self.q1.step(
+                    true,
+                    self.hilbert_idx,
+                    detrender_value,
+                    adjusted_prev_period,
+                );
+                let ji_value = self.ji.step(
+                    true,
+                    self.hilbert_idx,
+                    self.i1_odd_prev3,
+                    adjusted_prev_period,
+                );
+                let jq_value = self
+                    .jq
+                    .step(true, self.hilbert_idx, q1_value, adjusted_prev_period);
+
+                let q2 = 0.2 * (q1_value + ji_value) + 0.8 * self.prev_q2;
+                let i2 = 0.2 * (self.i1_odd_prev3 - jq_value) + 0.8 * self.prev_i2;
+
+                self.i1_even_prev3 = self.i1_even_prev2;
+                self.i1_even_prev2 = detrender_value;
+
+                self.re = 0.2 * ((i2 * self.prev_i2) + (q2 * self.prev_q2)) + 0.8 * self.re;
+                self.im = 0.2 * ((i2 * self.prev_q2) - (q2 * self.prev_i2)) + 0.8 * self.im;
+                self.prev_q2 = q2;
+                self.prev_i2 = i2;
+            }
+
+            let previous_period = self.period;
+            if self.im != 0.0 && self.re != 0.0 {
+                self.period = 360.0 / (Real::atan(self.im / self.re) * self.rad2deg);
+            }
+            let upper = 1.5 * previous_period;
+            if self.period > upper {
+                self.period = upper;
+            }
+            let lower = 0.67 * previous_period;
+            if self.period < lower {
+                self.period = lower;
+            }
+            self.period = self.period.clamp(6.0, 50.0);
+            self.period = 0.2 * self.period + 0.8 * previous_period;
+            self.smooth_period = 0.33 * self.period + 0.67 * self.smooth_period;
+
+            let dc_period_int = (self.smooth_period + 0.5) as usize;
+
+            self.prev_dc_phase = self.dc_phase;
+            let mut real_part = 0.0;
+            let mut imag_part = 0.0;
+            let mut idx = self.smooth_price_idx;
+            for i in 0..dc_period_int {
+                let angle = (i as Real * self.const_deg2rad_by_360) / dc_period_int as Real;
+                let price = self.smooth_price[idx];
+                real_part += angle.sin() * price;
+                imag_part += angle.cos() * price;
+                idx = if idx == 0 {
+                    SMOOTH_PRICE_SIZE - 1
+                } else {
+                    idx - 1
+                };
+            }
+
+            let imag_abs = imag_part.abs();
+            if imag_abs > 0.0 {
+                self.dc_phase = Real::atan(real_part / imag_part) * self.rad2deg;
+            } else if imag_abs <= 0.01 {
+                if real_part < 0.0 {
+                    self.dc_phase -= 90.0;
+                } else if real_part > 0.0 {
+                    self.dc_phase += 90.0;
+                }
+            }
+            self.dc_phase += 90.0;
+            self.dc_phase += 360.0 / self.smooth_period;
+            if imag_part < 0.0 {
+                self.dc_phase += 180.0;
+            }
+            if self.dc_phase > 315.0 {
+                self.dc_phase -= 360.0;
+            }
+
+            let mut trendline = 0.0;
+            if matches!(self.kind, LongHtKind::TrendMode) {
+                let mut mean = 0.0;
+                for back in 0..dc_period_int {
+                    mean += self.raw_ring[(today - back) % RAW_RING_SIZE];
+                }
+                if dc_period_int > 0 {
+                    mean /= dc_period_int as Real;
+                }
+                trendline =
+                    (4.0 * mean + 3.0 * self.i_trend1 + 2.0 * self.i_trend2 + self.i_trend3) / 10.0;
+                self.i_trend3 = self.i_trend2;
+                self.i_trend2 = self.i_trend1;
+                self.i_trend1 = mean;
+            }
+
+            if today >= LONG_LOOKBACK {
+                match self.kind {
+                    LongHtKind::DcPhase => {
+                        outputs[0][written] = self.dc_phase;
+                        written += 1;
+                    }
+                    LongHtKind::Sine => {
+                        outputs[0][written] = (self.dc_phase * self.deg2rad).sin();
+                        outputs[1][written] = ((self.dc_phase + 45.0) * self.deg2rad).sin();
+                        written += 1;
+                    }
+                    LongHtKind::TrendMode => {
+                        let prev_sine = self.sine;
+                        let prev_lead_sine = self.lead_sine;
+                        self.sine = (self.dc_phase * self.deg2rad).sin();
+                        self.lead_sine = ((self.dc_phase + 45.0) * self.deg2rad).sin();
+
+                        let mut trend = 1.0;
+                        if (self.sine > self.lead_sine && prev_sine <= prev_lead_sine)
+                            || (self.sine < self.lead_sine && prev_sine >= prev_lead_sine)
+                        {
+                            self.days_in_trend = 0;
+                            trend = 0.0;
+                        }
+                        self.days_in_trend += 1;
+                        if (self.days_in_trend as Real) < 0.5 * self.smooth_period {
+                            trend = 0.0;
+                        }
+
+                        let temp = self.dc_phase - self.prev_dc_phase;
+                        if self.smooth_period != 0.0
+                            && temp > 0.67 * 360.0 / self.smooth_period
+                            && temp < 1.5 * 360.0 / self.smooth_period
+                        {
+                            trend = 0.0;
+                        }
+
+                        let smoothed_curr = self.smooth_price[self.smooth_price_idx];
+                        if trendline != 0.0
+                            && ((smoothed_curr - trendline) / trendline).abs() >= 0.015
+                        {
+                            trend = 1.0;
+                        }
+
+                        outputs[0][written] = trend;
+                        written += 1;
+                    }
+                }
+            }
+
+            self.smooth_price_idx = (self.smooth_price_idx + 1) % SMOOTH_PRICE_SIZE;
+            self.progress += 1;
+        }
+
+        Ok(written)
+    }
+}
+
+#[derive(Clone)]
+struct HtTrendlineStream {
+    progress: usize,
+    rad2deg: Real,
+    running_sum: Real,
+    prefix_ring: [Real; PREFIX_RING_SIZE],
+    price_wma: StreamingPriceWma,
+    hilbert_idx: usize,
+    detrender: HilbertHistory,
+    q1: HilbertHistory,
+    ji: HilbertHistory,
+    jq: HilbertHistory,
+    period: Real,
+    smooth_period: Real,
+    prev_q2: Real,
+    prev_i2: Real,
+    re: Real,
+    im: Real,
+    i1_odd_prev2: Real,
+    i1_odd_prev3: Real,
+    i1_even_prev2: Real,
+    i1_even_prev3: Real,
+    i_trend1: Real,
+    i_trend2: Real,
+    i_trend3: Real,
+}
+
+impl HtTrendlineStream {
+    fn new() -> Self {
+        let temp_real = Real::atan(1.0);
+        Self {
+            progress: 0,
+            rad2deg: 45.0 / temp_real,
+            running_sum: 0.0,
+            prefix_ring: [0.0; PREFIX_RING_SIZE],
+            price_wma: StreamingPriceWma::new(),
+            hilbert_idx: 0,
+            detrender: HilbertHistory::new(),
+            q1: HilbertHistory::new(),
+            ji: HilbertHistory::new(),
+            jq: HilbertHistory::new(),
+            period: 0.0,
+            smooth_period: 0.0,
+            prev_q2: 0.0,
+            prev_i2: 0.0,
+            re: 0.0,
+            im: 0.0,
+            i1_odd_prev2: 0.0,
+            i1_odd_prev3: 0.0,
+            i1_even_prev2: 0.0,
+            i1_even_prev3: 0.0,
+            i_trend1: 0.0,
+            i_trend2: 0.0,
+            i_trend3: 0.0,
+        }
+    }
+}
+
+impl IndicatorStream for HtTrendlineStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &HT_TRENDLINE_METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let input = single_input(HT_TRENDLINE_METADATA.name, inputs)?;
+        let mut output = vec![0.0; input.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let input = single_input(HT_TRENDLINE_METADATA.name, inputs)?;
+        validate_output_slices(&HT_TRENDLINE_METADATA, outputs, 1)?;
+        let expected = self
+            .progress
+            .saturating_add(input.len())
+            .saturating_sub(LONG_LOOKBACK)
+            .saturating_sub(self.progress.saturating_sub(LONG_LOOKBACK));
+        ensure_output_len(&HT_TRENDLINE_METADATA, outputs[0].len(), expected, 0)?;
+
+        let out = &mut outputs[0];
+        let mut written = 0usize;
+        for &sample in input {
+            let today = self.progress;
+            self.running_sum += sample;
+            let end = today + 1;
+            self.prefix_ring[end % PREFIX_RING_SIZE] = self.running_sum;
+            let smoothed_opt = self.price_wma.step(sample);
+            if today < 37 {
+                self.progress += 1;
+                continue;
+            }
+            let smoothed = smoothed_opt.expect("price_wma should be initialized by bar 37");
+            let adjusted_prev_period = 0.075 * self.period + 0.54;
+            let odd_bar = !today.is_multiple_of(2);
+
+            if !odd_bar {
+                let detrender_value =
+                    self.detrender
+                        .step(false, self.hilbert_idx, smoothed, adjusted_prev_period);
+                let q1_value = self.q1.step(
+                    false,
+                    self.hilbert_idx,
+                    detrender_value,
+                    adjusted_prev_period,
+                );
+                let ji_value = self.ji.step(
+                    false,
+                    self.hilbert_idx,
+                    self.i1_even_prev3,
+                    adjusted_prev_period,
+                );
+                let jq_value =
+                    self.jq
+                        .step(false, self.hilbert_idx, q1_value, adjusted_prev_period);
+                self.hilbert_idx = (self.hilbert_idx + 1) % 3;
+
+                let q2 = 0.2 * (q1_value + ji_value) + 0.8 * self.prev_q2;
+                let i2 = 0.2 * (self.i1_even_prev3 - jq_value) + 0.8 * self.prev_i2;
+
+                self.i1_odd_prev3 = self.i1_odd_prev2;
+                self.i1_odd_prev2 = detrender_value;
+                self.re = 0.2 * ((i2 * self.prev_i2) + (q2 * self.prev_q2)) + 0.8 * self.re;
+                self.im = 0.2 * ((i2 * self.prev_q2) - (q2 * self.prev_i2)) + 0.8 * self.im;
+                self.prev_q2 = q2;
+                self.prev_i2 = i2;
+            } else {
+                let detrender_value =
+                    self.detrender
+                        .step(true, self.hilbert_idx, smoothed, adjusted_prev_period);
+                let q1_value = self.q1.step(
+                    true,
+                    self.hilbert_idx,
+                    detrender_value,
+                    adjusted_prev_period,
+                );
+                let ji_value = self.ji.step(
+                    true,
+                    self.hilbert_idx,
+                    self.i1_odd_prev3,
+                    adjusted_prev_period,
+                );
+                let jq_value = self
+                    .jq
+                    .step(true, self.hilbert_idx, q1_value, adjusted_prev_period);
+
+                let q2 = 0.2 * (q1_value + ji_value) + 0.8 * self.prev_q2;
+                let i2 = 0.2 * (self.i1_odd_prev3 - jq_value) + 0.8 * self.prev_i2;
+
+                self.i1_even_prev3 = self.i1_even_prev2;
+                self.i1_even_prev2 = detrender_value;
+                self.re = 0.2 * ((i2 * self.prev_i2) + (q2 * self.prev_q2)) + 0.8 * self.re;
+                self.im = 0.2 * ((i2 * self.prev_q2) - (q2 * self.prev_i2)) + 0.8 * self.im;
+                self.prev_q2 = q2;
+                self.prev_i2 = i2;
+            }
+
+            let previous_period = self.period;
+            if self.im != 0.0 && self.re != 0.0 {
+                self.period = 360.0 / (Real::atan(self.im / self.re) * self.rad2deg);
+            }
+            let upper = 1.5 * previous_period;
+            if self.period > upper {
+                self.period = upper;
+            }
+            let lower = 0.67 * previous_period;
+            if self.period < lower {
+                self.period = lower;
+            }
+            self.period = self.period.clamp(6.0, 50.0);
+            self.period = 0.2 * self.period + 0.8 * previous_period;
+            self.smooth_period = 0.33 * self.period + 0.67 * self.smooth_period;
+
+            let dc_period_int = (self.smooth_period + 0.5) as usize;
+            let average = if dc_period_int > 0 {
+                let start = end - dc_period_int;
+                (self.prefix_ring[end % PREFIX_RING_SIZE]
+                    - self.prefix_ring[start % PREFIX_RING_SIZE])
+                    / dc_period_int as Real
+            } else {
+                0.0
+            };
+
+            let trendline =
+                (4.0 * average + 3.0 * self.i_trend1 + 2.0 * self.i_trend2 + self.i_trend3) / 10.0;
+            self.i_trend3 = self.i_trend2;
+            self.i_trend2 = self.i_trend1;
+            self.i_trend1 = average;
+
+            if today >= LONG_LOOKBACK {
+                out[written] = trendline;
+                written += 1;
+            }
+
+            self.progress += 1;
+        }
+
+        Ok(written)
+    }
 }

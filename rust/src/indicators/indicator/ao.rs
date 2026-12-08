@@ -64,6 +64,7 @@ impl Indicator for Ao {
     }
 }
 
+#[derive(Clone)]
 struct AoStream {
     progress: usize,
     sum5: RingSum,

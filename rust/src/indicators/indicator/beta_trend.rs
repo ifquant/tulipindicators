@@ -197,6 +197,7 @@ impl Indicator for Rmi {
     }
 }
 
+#[derive(Clone)]
 struct CoppStream {
     progress: usize,
     short_period: usize,
@@ -278,6 +279,7 @@ impl IndicatorStream for CoppStream {
     }
 }
 
+#[derive(Clone)]
 struct KstStream {
     progress: usize,
     periods: [usize; 4],
@@ -390,6 +392,7 @@ impl IndicatorStream for KstStream {
     }
 }
 
+#[derive(Clone)]
 struct PfeStream {
     progress: usize,
     period: usize,
@@ -482,6 +485,7 @@ impl IndicatorStream for PfeStream {
     }
 }
 
+#[derive(Clone)]
 struct RmiStream {
     progress: usize,
     period_mul: Real,

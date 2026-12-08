@@ -59,6 +59,7 @@ impl Indicator for Psar {
     }
 }
 
+#[derive(Clone)]
 struct PsarStream {
     accel_step: Real,
     accel_max: Real,

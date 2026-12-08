@@ -64,6 +64,7 @@ impl Indicator for Dpo {
     }
 }
 
+#[derive(Clone)]
 struct DpoStream {
     period: usize,
     back: usize,

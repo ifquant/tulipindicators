@@ -101,6 +101,7 @@ fn bias_pct(price: Real, ma: Real) -> Real {
     }
 }
 
+#[derive(Clone)]
 struct BiasStream {
     period: usize,
     scale: Real,

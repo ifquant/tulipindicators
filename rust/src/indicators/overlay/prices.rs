@@ -14,6 +14,7 @@ use crate::core::validation::{
 use crate::indicators::shared::{ExtremaKind, MonotonicQueue};
 
 // Small stream adapters for the stateless overlay shapes.
+#[derive(Clone)]
 struct DoubleOverlayStream {
     metadata: &'static IndicatorMetadata,
     progress: usize,
@@ -68,6 +69,7 @@ impl IndicatorStream for DoubleOverlayStream {
     }
 }
 
+#[derive(Clone)]
 struct TripleOverlayStream {
     metadata: &'static IndicatorMetadata,
     progress: usize,
@@ -123,6 +125,7 @@ impl IndicatorStream for TripleOverlayStream {
     }
 }
 
+#[derive(Clone)]
 struct QuadOverlayStream {
     metadata: &'static IndicatorMetadata,
     progress: usize,
@@ -442,6 +445,7 @@ fn run_medprice_batch(high: &[Real], low: &[Real], output: &mut [Real]) -> usize
     output.len()
 }
 
+#[derive(Clone)]
 struct MidPriceStream {
     period: usize,
     progress: usize,

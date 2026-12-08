@@ -81,6 +81,7 @@ impl Indicator for Ppo {
     }
 }
 
+#[derive(Clone)]
 struct PpoStream {
     progress: usize,
     short_ema: EmaState,

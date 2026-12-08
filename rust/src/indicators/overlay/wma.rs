@@ -116,6 +116,7 @@ impl Indicator for Wma {
     }
 }
 
+#[derive(Clone)]
 struct WmaStream {
     progress: usize,
     state: WmaState,

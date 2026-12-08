@@ -6,7 +6,7 @@
 use super::parse_positive_period;
 use crate::core::error::IndicatorError;
 use crate::core::indicator::{
-    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata,
+    ensure_output_len, validate_output_slices, Indicator, IndicatorMetadata, IndicatorStream,
 };
 use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::double_input;
@@ -77,6 +77,13 @@ impl Indicator for Beta {
             &mut outputs[0][..output_len],
         ))
     }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        Ok(Some(Box::new(BetaStream::new(options)?)))
+    }
 }
 
 impl Indicator for Correl {
@@ -119,6 +126,253 @@ impl Indicator for Correl {
             period,
             &mut outputs[0][..output_len],
         ))
+    }
+
+    fn create_stream(
+        &self,
+        options: &[Real],
+    ) -> Result<Option<Box<dyn IndicatorStream>>, IndicatorError> {
+        Ok(Some(Box::new(CorrelStream::new(options)?)))
+    }
+}
+
+#[derive(Clone)]
+struct BetaStream {
+    period: usize,
+    prev_left: Option<Real>,
+    prev_right: Option<Real>,
+    x_ring: Vec<Real>,
+    y_ring: Vec<Real>,
+    cursor: usize,
+    filled: usize,
+    progress: usize,
+    sx: Real,
+    sy: Real,
+    sxx: Real,
+    sxy: Real,
+}
+
+impl BetaStream {
+    fn new(options: &[Real]) -> Result<Self, IndicatorError> {
+        let period = parse_positive_period(BETA_METADATA.name, options)?;
+        Ok(Self {
+            period,
+            prev_left: None,
+            prev_right: None,
+            x_ring: vec![0.0; period],
+            y_ring: vec![0.0; period],
+            cursor: 0,
+            filled: 0,
+            progress: 0,
+            sx: 0.0,
+            sy: 0.0,
+            sxx: 0.0,
+            sxy: 0.0,
+        })
+    }
+}
+
+impl IndicatorStream for BetaStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &BETA_METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (left, _) = double_input(BETA_METADATA.name, inputs)?;
+        let mut output = vec![0.0; left.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (left, right) = double_input(BETA_METADATA.name, inputs)?;
+        validate_output_slices(&BETA_METADATA, outputs, 1)?;
+        let lookback = self.period;
+        let expected = self
+            .progress
+            .saturating_add(left.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&BETA_METADATA, outputs[0].len(), expected, 0)?;
+
+        let n = self.period as Real;
+        let out = &mut outputs[0];
+        let mut written = 0usize;
+        for (&l, &r) in left.iter().zip(right.iter()) {
+            let (Some(pl), Some(pr)) = (self.prev_left, self.prev_right) else {
+                self.prev_left = Some(l);
+                self.prev_right = Some(r);
+                self.progress += 1;
+                continue;
+            };
+            self.prev_left = Some(l);
+            self.prev_right = Some(r);
+
+            let add_x = return_rate(l, pl);
+            let add_y = return_rate(r, pr);
+            if self.filled < self.period {
+                self.x_ring[self.filled] = add_x;
+                self.y_ring[self.filled] = add_y;
+                self.sx += add_x;
+                self.sy += add_y;
+                self.sxx += add_x * add_x;
+                self.sxy += add_x * add_y;
+                self.filled += 1;
+                self.progress += 1;
+                if self.filled == self.period {
+                    let denom = (-self.sx).mul_add(self.sx, n * self.sxx);
+                    out[written] = if denom != 0.0 {
+                        ((-self.sx).mul_add(self.sy, n * self.sxy)) / denom
+                    } else {
+                        0.0
+                    };
+                    written += 1;
+                }
+            } else {
+                let sub_x = self.x_ring[self.cursor];
+                let sub_y = self.y_ring[self.cursor];
+                self.x_ring[self.cursor] = add_x;
+                self.y_ring[self.cursor] = add_y;
+                self.cursor = (self.cursor + 1) % self.period;
+                self.sx += add_x - sub_x;
+                self.sy += add_y - sub_y;
+                self.sxx += (-sub_x).mul_add(sub_x, add_x * add_x);
+                self.sxy += (-sub_x).mul_add(sub_y, add_x * add_y);
+                self.progress += 1;
+                let denom = (-self.sx).mul_add(self.sx, n * self.sxx);
+                out[written] = if denom != 0.0 {
+                    ((-self.sx).mul_add(self.sy, n * self.sxy)) / denom
+                } else {
+                    0.0
+                };
+                written += 1;
+            }
+        }
+        Ok(written)
+    }
+}
+
+#[derive(Clone)]
+struct CorrelStream {
+    period: usize,
+    x_ring: Vec<Real>,
+    y_ring: Vec<Real>,
+    cursor: usize,
+    progress: usize,
+    sx: Real,
+    sy: Real,
+    sxx: Real,
+    syy: Real,
+    sxy: Real,
+}
+
+impl CorrelStream {
+    fn new(options: &[Real]) -> Result<Self, IndicatorError> {
+        let period = parse_positive_period(CORREL_METADATA.name, options)?;
+        Ok(Self {
+            period,
+            x_ring: vec![0.0; period],
+            y_ring: vec![0.0; period],
+            cursor: 0,
+            progress: 0,
+            sx: 0.0,
+            sy: 0.0,
+            sxx: 0.0,
+            syy: 0.0,
+            sxy: 0.0,
+        })
+    }
+}
+
+impl IndicatorStream for CorrelStream {
+    fn metadata(&self) -> &'static IndicatorMetadata {
+        &CORREL_METADATA
+    }
+
+    fn progress(&self) -> usize {
+        self.progress
+    }
+
+    fn feed(&mut self, inputs: &[&[Real]]) -> Result<Vec<Vec<Real>>, IndicatorError> {
+        let (left, _) = double_input(CORREL_METADATA.name, inputs)?;
+        let mut output = vec![0.0; left.len()];
+        let written = self.feed_in_place(inputs, &mut [output.as_mut_slice()])?;
+        output.truncate(written);
+        Ok(vec![output])
+    }
+
+    fn feed_in_place(
+        &mut self,
+        inputs: &[&[Real]],
+        outputs: &mut [&mut [Real]],
+    ) -> Result<usize, IndicatorError> {
+        let (left, right) = double_input(CORREL_METADATA.name, inputs)?;
+        validate_output_slices(&CORREL_METADATA, outputs, 1)?;
+        let lookback = self.period - 1;
+        let expected = self
+            .progress
+            .saturating_add(left.len())
+            .saturating_sub(lookback)
+            .saturating_sub(self.progress.saturating_sub(lookback));
+        ensure_output_len(&CORREL_METADATA, outputs[0].len(), expected, 0)?;
+
+        let n = self.period as Real;
+        let out = &mut outputs[0];
+        let mut written = 0usize;
+        for (&add_x, &add_y) in left.iter().zip(right.iter()) {
+            if self.progress < self.period {
+                self.x_ring[self.progress] = add_x;
+                self.y_ring[self.progress] = add_y;
+                self.sx += add_x;
+                self.sy += add_y;
+                self.sxx += add_x * add_x;
+                self.syy += add_y * add_y;
+                self.sxy += add_x * add_y;
+                self.progress += 1;
+                if self.progress == self.period {
+                    let xdiff = (-self.sx).mul_add(self.sx, n * self.sxx);
+                    let ydiff = (-self.sy).mul_add(self.sy, n * self.syy);
+                    let denom = xdiff * ydiff;
+                    out[written] = if denom > 0.0 {
+                        ((-self.sx).mul_add(self.sy, n * self.sxy)) / denom.sqrt()
+                    } else {
+                        0.0
+                    };
+                    written += 1;
+                }
+            } else {
+                let sub_x = self.x_ring[self.cursor];
+                let sub_y = self.y_ring[self.cursor];
+                self.x_ring[self.cursor] = add_x;
+                self.y_ring[self.cursor] = add_y;
+                self.cursor = (self.cursor + 1) % self.period;
+                self.sx += add_x - sub_x;
+                self.sy += add_y - sub_y;
+                self.sxx += (-sub_x).mul_add(sub_x, add_x * add_x);
+                self.syy += (-sub_y).mul_add(sub_y, add_y * add_y);
+                self.sxy += (-sub_x).mul_add(sub_y, add_x * add_y);
+                self.progress += 1;
+                let xdiff = (-self.sx).mul_add(self.sx, n * self.sxx);
+                let ydiff = (-self.sy).mul_add(self.sy, n * self.syy);
+                let denom = xdiff * ydiff;
+                out[written] = if denom > 0.0 {
+                    ((-self.sx).mul_add(self.sy, n * self.sxy)) / denom.sqrt()
+                } else {
+                    0.0
+                };
+                written += 1;
+            }
+        }
+        Ok(written)
     }
 }
 

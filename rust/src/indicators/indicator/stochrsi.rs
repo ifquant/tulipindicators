@@ -114,6 +114,7 @@ impl Indicator for StochRsi {
     }
 }
 
+#[derive(Clone)]
 struct StochRsiStream {
     period: usize,
     progress: usize,

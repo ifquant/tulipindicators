@@ -130,6 +130,7 @@ impl Indicator for Bbands {
     }
 }
 
+#[derive(Clone)]
 struct BbandsStream {
     period: usize,
     stddev: Real,

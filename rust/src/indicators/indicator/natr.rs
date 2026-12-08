@@ -117,6 +117,7 @@ impl Indicator for Natr {
     }
 }
 
+#[derive(Clone)]
 struct NatrStream {
     period: usize,
     progress: usize,

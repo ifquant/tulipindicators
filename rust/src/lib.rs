@@ -6,6 +6,9 @@
 //!   evaluation on typed [`OhlcvView`] / [`OhlcvBuf`], native indicator-on-indicator nesting
 //!   ([`eval_series`], [`eval_nested_ohlcv`]), reusable [`IndicatorWorkspace`], and typed
 //!   metadata ([`InputSlot`], [`ParamSpec`], [`OutputSpec`], [`IndicatorDescriptor`]).
+//! - **Realtime & Preview** ([`realtime`]): `Send + Clone` [`RealtimeEngine`] and
+//!   [`ChainedRealtime`] covering 100% of built-in indicators with zero-allocation
+//!   `commit_bar`, zero-drift forming-bar `preview_bar`, and single-pass `seed_ohlcv`.
 //! - **Low-level Trait & Stream** ([`Indicator`], [`IndicatorStream`], [`IndicatorState`]):
 //!   short-output kernels (`run`, `run_single`, `run_in_place`) and incremental state.
 //! - **Candlestick Patterns** ([`candles`]): 26 classical candlestick pattern detectors.
@@ -57,6 +60,7 @@ pub mod candles;
 pub mod catalog;
 pub mod core;
 pub mod indicators;
+pub mod realtime;
 pub mod registry;
 pub mod state;
 
@@ -80,7 +84,7 @@ pub use crate::core::error::IndicatorError;
 pub use crate::core::indicator::{Indicator, IndicatorMetadata, IndicatorStream};
 pub use crate::core::types::{
     BarSample, IndicatorCategory, InputSlot, OhlcvBuf, OhlcvView, OutputPlotKind, OutputSpec,
-    ParamKind, ParamSpec, Real, MAX_INDICATOR_INPUTS,
+    ParamKind, ParamSpec, Real, MAX_INDICATOR_INPUTS, MAX_INDICATOR_OUTPUTS,
 };
 pub use crate::indicators::indicator::{
     Adx, AdxState, Adxr, AdxrState, Atr, AtrState, Bias, Di, DiState, Dm, DmState, Dx, DxState,
@@ -89,8 +93,9 @@ pub use crate::indicators::indicator::{
 pub use crate::indicators::overlay::{
     Bbi, Ema, EmaState, Ene, Sma, SmaState, Tower, Wilders, WildersState,
 };
+pub use crate::realtime::{ChainedRealtime, RealtimeEngine};
 pub use crate::registry::{
     all, find, ATR, BBANDS, BBI, BIAS, DEMA, EMA, ENE, KDJ, MACD, RSI, SMA, STOCH, TEMA, TOWER,
     TRIX,
 };
-pub use crate::state::{DynamicIndicatorState, IndicatorState, IndicatorStateFactory};
+pub use crate::state::IndicatorState;

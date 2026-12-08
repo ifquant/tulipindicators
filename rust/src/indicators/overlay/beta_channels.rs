@@ -252,6 +252,7 @@ impl Indicator for Pbands {
     }
 }
 
+#[derive(Clone)]
 struct CeStream {
     period: usize,
     coef: Real,
@@ -431,6 +432,7 @@ impl Indicator for Vwap {
     }
 }
 
+#[derive(Clone)]
 struct AbandsStream {
     period: usize,
     progress: usize,
@@ -524,6 +526,7 @@ impl IndicatorStream for AbandsStream {
     }
 }
 
+#[derive(Clone)]
 struct DcStream {
     period: usize,
     progress: usize,
@@ -602,6 +605,7 @@ impl IndicatorStream for DcStream {
     }
 }
 
+#[derive(Clone)]
 struct KcStream {
     progress: usize,
     multiplier: Real,
@@ -689,6 +693,7 @@ impl IndicatorStream for KcStream {
     }
 }
 
+#[derive(Clone)]
 struct PbandsStream {
     progress: usize,
     state: RegressionSlopeState,
@@ -786,6 +791,7 @@ impl IndicatorStream for PbandsStream {
     }
 }
 
+#[derive(Clone)]
 struct PcStream {
     period: usize,
     progress: usize,
@@ -866,6 +872,7 @@ impl IndicatorStream for PcStream {
     }
 }
 
+#[derive(Clone)]
 struct VwapStream {
     progress: usize,
     numerator: RingSum,

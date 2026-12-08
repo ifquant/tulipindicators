@@ -68,6 +68,7 @@ impl Indicator for StdDev {
     }
 }
 
+#[derive(Clone)]
 struct StdDevStream {
     progress: usize,
     stats: RollingStatsState,

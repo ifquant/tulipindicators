@@ -288,6 +288,7 @@ pub enum ExtremaKind {
 }
 
 /// Monotonic deque used for rolling extrema and index queries.
+#[derive(Debug, Clone)]
 pub struct MonotonicQueue {
     kind: ExtremaKind,
     values: VecDeque<(usize, Real)>,

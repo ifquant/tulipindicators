@@ -168,6 +168,7 @@ fn run_kdj_batch(
     out_index
 }
 
+#[derive(Clone)]
 struct KdjStream {
     period: usize,
     k_alpha: Real,

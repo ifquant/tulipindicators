@@ -131,6 +131,7 @@ impl Indicator for Sum {
     }
 }
 
+#[derive(Clone)]
 struct SumStream {
     state: RingSum,
     progress: usize,

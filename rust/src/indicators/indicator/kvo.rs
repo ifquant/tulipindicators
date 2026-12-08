@@ -68,6 +68,7 @@ impl Indicator for Kvo {
     }
 }
 
+#[derive(Clone)]
 struct KvoStream {
     short_per: Real,
     long_per: Real,

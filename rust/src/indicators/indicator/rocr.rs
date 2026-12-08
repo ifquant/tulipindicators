@@ -131,6 +131,7 @@ impl Indicator for Rocr100 {
     }
 }
 
+#[derive(Clone)]
 struct RocrStream {
     period: usize,
     buffer: Vec<Real>,
@@ -139,6 +140,7 @@ struct RocrStream {
     progress: usize,
 }
 
+#[derive(Clone)]
 struct Rocr100Stream {
     period: usize,
     buffer: Vec<Real>,

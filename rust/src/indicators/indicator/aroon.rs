@@ -130,6 +130,7 @@ impl Indicator for AroonOsc {
     }
 }
 
+#[derive(Clone)]
 struct AroonStream {
     period: usize,
     progress: usize,
@@ -187,6 +188,7 @@ impl IndicatorStream for AroonStream {
     }
 }
 
+#[derive(Clone)]
 struct AroonOscStream {
     period: usize,
     progress: usize,

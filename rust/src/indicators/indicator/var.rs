@@ -68,6 +68,7 @@ impl Indicator for Var {
     }
 }
 
+#[derive(Clone)]
 struct VarStream {
     progress: usize,
     stats: RollingStatsState,

@@ -20,6 +20,7 @@ use crate::core::types::{IndicatorCategory, Real};
 use crate::core::validation::{double_input, expect_option_count, single_input};
 use std::f64::consts::PI;
 
+#[derive(Clone)]
 struct UnaryTransformStream {
     metadata: &'static IndicatorMetadata,
     progress: usize,
@@ -53,6 +54,7 @@ impl IndicatorStream for UnaryTransformStream {
     }
 }
 
+#[derive(Clone)]
 struct BinaryTransformStream {
     metadata: &'static IndicatorMetadata,
     progress: usize,

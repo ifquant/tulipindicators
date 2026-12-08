@@ -63,6 +63,7 @@ impl Indicator for Dema {
     }
 }
 
+#[derive(Clone)]
 struct DemaStream {
     period: usize,
     progress: usize,
