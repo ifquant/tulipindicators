@@ -2,21 +2,21 @@
 
 use crate::core::indicator::Indicator;
 use crate::indicators::indicator::{
-    Ad, AdOsc, Adx, Adxr, Ao, Apo, Aroon, AroonOsc, Atr, Bop, Cci, Cmf, Cmo, Copp, Cvi, Di, Dm,
-    Dpo, Dx, Emv, Fi, Fisher, Fosc, HtDcPeriod, HtDcPhase, HtPhasor, HtSine, HtTrendMode,
-    HtTrendline, Imi, Kst, Kvo, LinReg, LinRegAngle, LinRegIntercept, LinRegSlope, Macd, MacdExt,
-    MacdFix, MarketFi, Mass, Md, Mfi, Mom, Msw, Natr, Nvi, Obv, Pfe, Posc, Ppo, Psar, Pvi, Qstick,
-    Rmi, Roc, Rocr, Rocr100, Rsi, Rvi, Sarext, Smi, StdDev, StdErr, Stoch, StochRsi, Tr, Trix, Tsf,
-    Tsi, UltOsc, Var, Vhf, Volatility, Vosc, Wad, WillR,
+    Ad, AdOsc, Adx, Adxr, Ao, Apo, Aroon, AroonOsc, Atr, Bias, Bop, Cci, Cmf, Cmo, Copp, Cvi, Di,
+    Dm, Dpo, Dx, Emv, Fi, Fisher, Fosc, HtDcPeriod, HtDcPhase, HtPhasor, HtSine, HtTrendMode,
+    HtTrendline, Imi, Kdj, Kst, Kvo, LinReg, LinRegAngle, LinRegIntercept, LinRegSlope, Macd,
+    MacdExt, MacdFix, MarketFi, Mass, Md, Mfi, Mom, Msw, Natr, Nvi, Obv, Pfe, Posc, Ppo, Psar, Pvi,
+    Qstick, Rmi, Roc, Rocr, Rocr100, Rsi, Rvi, Sarext, Smi, StdDev, StdErr, Stoch, StochRsi, Tr,
+    Trix, Tsf, Tsi, UltOsc, Var, Vhf, Volatility, Vosc, Wad, WillR,
 };
 use crate::indicators::math::{
     Beta, Correl, CrossAny, Crossover, Decay, EDecay, Lag, Max, MaxIndex, MidPoint, Min, MinIndex,
     MinMax, MinMaxIndex, Sum,
 };
 use crate::indicators::overlay::{
-    Abands, Alma, AvgPrice, Bbands, Ce, Dc, Dema, Ema, Hma, Ikhts, Kama, Kc, Ma, Mama, Mavp,
-    MedPrice, MidPrice, Pbands, Pc, Rmta, Sma, Tema, Trima, TypPrice, Vidya, Vwap, Vwma, WcPrice,
-    Wilders, Wma, Zlema, T3 as T3Indicator,
+    Abands, Alma, AvgPrice, Bbands, Bbi, Ce, Dc, Dema, Ema, Ene, Hma, Ikhts, Kama, Kc, Ma, Mama,
+    Mavp, MedPrice, MidPrice, Pbands, Pc, Rmta, Sma, Tema, Tower, Trima, TypPrice, Vidya, Vwap,
+    Vwma, WcPrice, Wilders, Wma, Zlema, T3 as T3Indicator,
 };
 use crate::indicators::simple::{
     Abs, Acos, Add, Asin, Atan, Ceil, Cos, Cosh, Div, Exp, Floor, Ln, Log10, Mul, Round, Sin, Sinh,
@@ -59,8 +59,12 @@ pub static ATAN: Atan = Atan;
 pub static AVGPRICE: AvgPrice = AvgPrice;
 /// Static indicator handle for `bbands`.
 pub static BBANDS: Bbands = Bbands;
+/// Static indicator handle for `bbi`.
+pub static BBI: Bbi = Bbi;
 /// Static indicator handle for `beta`.
 pub static BETA: Beta = Beta;
+/// Static indicator handle for `bias`.
+pub static BIAS: Bias = Bias;
 /// Static indicator handle for `bop`.
 pub static BOP: Bop = Bop;
 /// Static indicator handle for `ce`.
@@ -109,6 +113,8 @@ pub static EDECAY: EDecay = EDecay;
 pub static EMA: Ema = Ema;
 /// Static indicator handle for `emv`.
 pub static EMV: Emv = Emv;
+/// Static indicator handle for `ene`.
+pub static ENE: Ene = Ene;
 /// Static indicator handle for `exp`.
 pub static EXP: Exp = Exp;
 /// Static indicator handle for `fi`.
@@ -141,6 +147,8 @@ pub static IKHTS: Ikhts = Ikhts;
 pub static KAMA: Kama = Kama;
 /// Static indicator handle for `kc`.
 pub static KC: Kc = Kc;
+/// Static indicator handle for `kdj`.
+pub static KDJ: Kdj = Kdj;
 /// Static indicator handle for `kvo`.
 pub static KVO: Kvo = Kvo;
 /// Static indicator handle for `lag`.
@@ -275,6 +283,8 @@ pub static TEMA: Tema = Tema;
 pub static TODEG: ToDeg = ToDeg;
 /// Static indicator handle for `torad`.
 pub static TORAD: ToRad = ToRad;
+/// Static indicator handle for `tower`.
+pub static TOWER: Tower = Tower;
 /// Static indicator handle for `tr`.
 pub static TR: Tr = Tr;
 /// Static indicator handle for `trima`.
@@ -321,7 +331,7 @@ pub static WMA: Wma = Wma;
 pub static ZLEMA: Zlema = Zlema;
 
 /// Return every built-in indicator in registry order.
-pub fn all() -> [&'static dyn Indicator; 148] {
+pub fn all() -> [&'static dyn Indicator; 153] {
     [
         &ABS,
         &ACOS,
@@ -341,7 +351,9 @@ pub fn all() -> [&'static dyn Indicator; 148] {
         &ATAN,
         &AVGPRICE,
         &BBANDS,
+        &BBI,
         &BETA,
+        &BIAS,
         &BOP,
         &CE,
         &CCI,
@@ -366,6 +378,7 @@ pub fn all() -> [&'static dyn Indicator; 148] {
         &EDECAY,
         &EMA,
         &EMV,
+        &ENE,
         &EXP,
         &FI,
         &FISHER,
@@ -382,6 +395,7 @@ pub fn all() -> [&'static dyn Indicator; 148] {
         &IKHTS,
         &KAMA,
         &KC,
+        &KDJ,
         &KVO,
         &LAG,
         &LINREG,
@@ -449,6 +463,7 @@ pub fn all() -> [&'static dyn Indicator; 148] {
         &TEMA,
         &TODEG,
         &TORAD,
+        &TOWER,
         &TR,
         &TRIMA,
         &TRIX,
@@ -495,7 +510,9 @@ pub fn find(name: &str) -> Option<&'static dyn Indicator> {
         "atan" => Some(&ATAN),
         "avgprice" => Some(&AVGPRICE),
         "bbands" => Some(&BBANDS),
+        "bbi" => Some(&BBI),
         "beta" => Some(&BETA),
+        "bias" => Some(&BIAS),
         "bop" => Some(&BOP),
         "ce" => Some(&CE),
         "cci" => Some(&CCI),
@@ -520,6 +537,7 @@ pub fn find(name: &str) -> Option<&'static dyn Indicator> {
         "edecay" => Some(&EDECAY),
         "ema" => Some(&EMA),
         "emv" => Some(&EMV),
+        "ene" => Some(&ENE),
         "exp" => Some(&EXP),
         "fi" => Some(&FI),
         "fisher" => Some(&FISHER),
@@ -536,6 +554,7 @@ pub fn find(name: &str) -> Option<&'static dyn Indicator> {
         "ikhts" => Some(&IKHTS),
         "kama" => Some(&KAMA),
         "kc" => Some(&KC),
+        "kdj" => Some(&KDJ),
         "kvo" => Some(&KVO),
         "lag" => Some(&LAG),
         "linreg" => Some(&LINREG),
@@ -603,6 +622,7 @@ pub fn find(name: &str) -> Option<&'static dyn Indicator> {
         "tema" => Some(&TEMA),
         "todeg" => Some(&TODEG),
         "torad" => Some(&TORAD),
+        "tower" => Some(&TOWER),
         "tr" => Some(&TR),
         "trima" => Some(&TRIMA),
         "trix" => Some(&TRIX),

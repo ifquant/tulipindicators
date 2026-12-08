@@ -120,11 +120,16 @@ pub use crate::core::types::{IndicatorCategory, Real};
 pub use crate::frame::{run_aligned, run_aligned_by_name, IndicatorColumn, IndicatorFrame};
 pub use crate::frame_state::{DynamicIndicatorFrameState, IndicatorUpdate};
 pub use crate::indicators::indicator::{
-    Adx, AdxState, Adxr, AdxrState, Atr, AtrState, Di, DiState, Dm, DmState, Dx, DxState, Macd,
-    MacdState, Natr, NatrState, Ppo, PpoState, Rsi, RsiState, Stoch, StochState,
+    Adx, AdxState, Adxr, AdxrState, Atr, AtrState, Bias, Di, DiState, Dm, DmState, Dx, DxState,
+    Kdj, Macd, MacdState, Natr, NatrState, Ppo, PpoState, Rsi, RsiState, Stoch, StochState,
 };
-pub use crate::indicators::overlay::{Ema, EmaState, Sma, SmaState, Wilders, WildersState};
+pub use crate::indicators::overlay::{
+    Bbi, Ema, EmaState, Ene, Sma, SmaState, Tower, Wilders, WildersState,
+};
 #[cfg(feature = "ndarray")]
 pub use crate::ndarray_api::{run_aligned_ndarray, run_aligned_ndarray_by_name};
-pub use crate::registry::{all, find, ATR, BBANDS, DEMA, EMA, MACD, RSI, SMA, STOCH, TEMA, TRIX};
+pub use crate::registry::{
+    all, find, ATR, BBANDS, BBI, BIAS, DEMA, EMA, ENE, KDJ, MACD, RSI, SMA, STOCH, TEMA, TOWER,
+    TRIX,
+};
 pub use crate::state::{DynamicIndicatorState, IndicatorState, IndicatorStateFactory};
